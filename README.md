@@ -1,5 +1,7 @@
 # TicketHunter — 12306 火车票/高铁票 + 机票 统一抢票/监控脚本
 
+**下载安装包**：见 [Releases](https://github.com/timi-s/TicketHunter/releases/latest)。发行包只包含可执行文件、运行依赖、说明和许可文件，不包含项目源码（第三方库的 `.py`/`.pyi` 源文件也已移除，且不携带用户配置、二维码、订单状态或浏览器缓存）。
+
 一个脚本同时做这些事：
 
 - **火车票/高铁票**：调用 12306 余票接口，按日期/区间/席别/车次/发车时间/车次类型（全部、高铁动车 G/D/C、普通列车）监控余票，支持成人票/学生票/儿童票，命中后推送提醒，并可（可选）自动尝试提交订单。
@@ -14,7 +16,13 @@
 - `huanchong-99/Go-Home`（飞/铁多段组合路线规划思路）
 - `dengmeiluan/ticket-monitoring`（自托管监控 + 强提醒）
 
-> 仅用于学习、研究与个人购票辅助。请遵守 12306 和各票务平台的使用条款；高并发刷接口可能触发风控，请把轮询间隔设得合理。
+> **许可与使用声明**
+>
+> 本仓库及发行包仅供学习、研究和技术借鉴使用，**不可用于任何形式的商业用途或盈利行为**，包括但不限于销售、出租、付费分发、代抢服务、付费咨询/培训、广告或流量变现等。未经版权所有者事先书面许可，不得将本软件或其衍生作品用于商业目的。违反者后果由其自行承担，与作者无关。
+>
+> 本软件按“原样”提供，不提供任何明示或默示担保；使用本软件可能违反第三方平台规则或当地法律，账号限制、封禁、订单/数据损失及其他风险由使用者自行承担。完整条款见 [LICENSE](LICENSE)。
+>
+> 请遵守 12306 和各票务平台的使用条款；高并发刷接口可能触发风控，请把轮询间隔设得合理。
 
 ---
 
@@ -294,6 +302,7 @@ tickethunter/
 ├─ requirements-dev.txt   # 开发与打包依赖（额外 PyInstaller）
 ├─ config.example.json    # 命令行监控配置样例
 ├─ README.md
+├─ LICENSE                 # 非商业使用许可与免责声明
 ├─ screenshot.png         # 界面截图
 ├─ screenshot_calendar.png# 日历选择弹层截图
 ├─ screenshot_time.png    # 时间选择面板截图
@@ -354,7 +363,7 @@ python build_exe.py
 - GitHub Actions：
   - `.github/workflows/tests.yml`：每次 push / PR 运行单元测试（Windows，Python 3.11 / 3.13）。
   - `.github/workflows/build-windows.yml`：手动触发或推送 `v*` 标签时构建 Windows 便携版目录并上传 artifact。
-- 打包默认使用 **便携版目录（one-dir）**：产物在 `dist/TicketHunter/TicketHunter.exe`，依赖在 `dist/TicketHunter/_internal/`；如果本地存在 `_selenium_cache`，会一并复制，同时复制 `README.md`、`config.example.json` 到 `dist/TicketHunter/`。请保持整个 `TicketHunter` 文件夹完整，不要只复制 exe。构建完成后会移除 `_internal` 下第三方库的 `.py` 源码（运行时使用打包字节码），项目自身 `.py` 源码也不会放进安装包；需要验证第三方库可用性时可运行 `TicketHunter.exe --selftest`，并用环境变量 `TICKETHUNTER_SELFTEST_OUT` 指定输出标记文件。
+- 打包默认使用 **便携版目录（one-dir）**：产物在 `dist/TicketHunter/TicketHunter.exe`，依赖在 `dist/TicketHunter/_internal/`；会复制 `_selenium_cache` 中的驱动和元数据，但排除 `profiles/`、`tmp/` 等运行缓存；同时复制 `README.md`、`config.example.json`、`LICENSE` 到 `dist/TicketHunter/`。请保持整个 `TicketHunter` 文件夹完整，不要只复制 exe。构建完成后会移除 `_internal` 下第三方库的 `.py`/`.pyi` 源文件（运行时使用打包字节码），项目自身源码也不会放进安装包；如果包内仍发现 `.py`/`.pyi`，构建会直接失败。需要验证第三方库可用性时可运行 `TicketHunter.exe --selftest`，并用环境变量 `TICKETHUNTER_SELFTEST_OUT` 指定输出标记文件。
 - 使用 one-dir 是为了避免部分环境（沙箱、受限临时目录）在单文件解包时报 `Could not create temporary directory`；确实需要单文件时，把 `build_exe.py` 里的 `ONEDIR=False` 并重新构建。
 - 配置、状态、二维码保存在 **EXE 同目录**，请放在有写入权限的文件夹；首次使用航班查询时如果没有匹配的浏览器驱动，Selenium Manager 可能会自动下载。
 - EXE 未进行代码签名，首次运行 Windows SmartScreen 可能提示「Windows 已保护你的电脑」，需要选择「更多信息 → 仍要运行」；这是正常提示，本项目没有绕过 SmartScreen。

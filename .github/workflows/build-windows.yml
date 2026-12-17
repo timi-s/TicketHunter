@@ -9,6 +9,9 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,6 +23,15 @@ jobs:
           pip install -r requirements-dev.txt
       - name: Build EXE
         run: python build_exe.py
+      - name: Self-test packaged EXE
+        shell: pwsh
+        run: |
+          $marker = Join-Path $env:GITHUB_WORKSPACE "selftest.txt"
+          $env:TICKETHUNTER_SELFTEST_OUT = $marker
+          $p = Start-Process -FilePath "dist/TicketHunter/TicketHunter.exe" -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+          if (-not (Test-Path $marker)) { throw "selftest marker was not created" }
+          Get-Content $marker
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:

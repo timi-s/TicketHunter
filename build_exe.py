@@ -25,6 +25,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ONEDIR = True
 
+# GitHub Actions 的 Windows runner 默认可能是 cp1252；统一 UTF-8 避免中文 print 崩溃。
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 
 def main() -> int:
     try:
@@ -84,8 +91,12 @@ def main() -> int:
     out_dir = dist / "TicketHunter" if ONEDIR else dist
     cache = ROOT / "_selenium_cache"
     if cache.is_dir():
-        shutil.copytree(cache, out_dir / "_selenium_cache", dirs_exist_ok=True)
-    for filename in ("README.md", "config.example.json"):
+        # 只带驱动和元数据；profiles/tmp 可能含浏览器缓存或调试日志，不能进发行包。
+        shutil.copytree(
+            cache, out_dir / "_selenium_cache", dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("profiles", "tmp"),
+        )
+    for filename in ("README.md", "config.example.json", "LICENSE"):
         src = ROOT / filename
         if src.exists():
             shutil.copy2(src, out_dir / filename)
@@ -96,14 +107,20 @@ def main() -> int:
         internal = out_dir / "_internal"
         removed = 0
         if internal.is_dir():
-            for src_py in internal.rglob("*.py"):
+            for src_py in list(internal.rglob("*.py")) + list(internal.rglob("*.pyi")):
                 try:
                     src_py.unlink()
                     removed += 1
                 except OSError:
                     pass
         if removed:
-            print(f"已移除 {removed} 个第三方 .py 源码文件（运行时使用打包字节码）")
+            print(f"已移除 {removed} 个第三方 .py/.pyi 源码文件（运行时使用打包字节码）")
+        remaining_src = list(out_dir.rglob("*.py")) + list(out_dir.rglob("*.pyi"))
+        if remaining_src:
+            print(f"错误：安装包内仍发现 {len(remaining_src)} 个 .py/.pyi 源文件，停止发布。")
+            for path in remaining_src[:20]:
+                print(f"  - {path.relative_to(out_dir)}")
+            return 1
 
     exe = out_dir / "TicketHunter.exe"
     if exe.exists():

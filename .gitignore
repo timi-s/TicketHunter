@@ -10,4 +10,6 @@ build/
 dist/
 *.spec
 build_exe.log
+selftest.txt
+tickethunter_selftest.txt
 .pytest_cache/
