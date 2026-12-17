@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+config.json
+tickethunter_state.json
+12306_qr.png
+_selenium_cache/
+_deps/
+_pip_tmp/
+build/
+dist/
+*.spec
+build_exe.log
+.pytest_cache/

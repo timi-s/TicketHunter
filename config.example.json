@@ -1,0 +1,73 @@
+{
+  "user_agent": "",
+  "state_file": "tickethunter_state.json",
+  "notify": {
+    "console": true,
+    "dingtalk": {
+      "webhook": "",
+      "secret": ""
+    },
+    "wecom": {
+      "webhook": ""
+    },
+    "serverchan": {
+      "sendkey": ""
+    },
+    "smtp": {
+      "host": "",
+      "port": 465,
+      "user": "",
+      "password": "",
+      "to": "",
+      "ssl": true
+    },
+    "webhook": {
+      "url": "",
+      "extra": {}
+    }
+  },
+  "tasks": [
+    {
+      "type": "train",
+      "name": "北京→上海 2026-01-20 二等座",
+      "date": "2026-01-20",
+      "from": "北京",
+      "to": "上海",
+      "seats": ["二等座", "一等座"],
+      "ticket_type": "成人票",
+      "train_kind": "全部",
+      "presale_wait": true,
+      "sale_time": "08:00",
+      "sale_advance": 10,
+      "auto_book": false,
+      "passenger_name": "",
+      "passenger_id": "",
+      "trains": [],
+      "depart_after": "06:00",
+      "depart_before": "20:00",
+      "allow_waitlist": true,
+      "min_count": 1,
+      "enabled": true,
+      "interval": 5,
+      "sale_burst": true,
+      "book_max_attempts": 5,
+      "auto_open": false
+    },
+    {
+      "type": "flight",
+      "name": "北京→上海 2026-01-20 机票",
+      "date": "2026-01-20",
+      "from": "北京",
+      "to": "上海",
+      "target_price": 700,
+      "drop_percent": 10,
+      "enabled": true,
+      "interval": 300,
+      "headless": true,
+      "browser": "auto",
+      "direct_only": false,
+      "depart_after": "",
+      "depart_before": ""
+    }
+  ]
+}
