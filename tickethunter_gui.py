@@ -2448,6 +2448,55 @@ class TicketHunterApp(tk.Tk):
             f"{len(self.route_results)} 个方案"
         )
 
+    def _ask_route_presale_action(self, lines: list[str]) -> str:
+        """返回 reference / wait / cancel，让用户选择立即参考查询还是等待开售。"""
+        dialog = tk.Toplevel(self)
+        dialog.title("火车段尚未开售")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG)
+        main = ttk.Frame(dialog, padding=14)
+        main.pack(fill="both", expand=True)
+        text = (
+            "多段路线的火车段尚未开售：\n\n"
+            + "\n".join(lines)
+            + "\n\n立即参考查询：用当前可售日期的车次时刻作为参考，"
+            "可以现在查询和规划，但不是目标日期的真实余票，开售后仍需重新查询。\n"
+            "等待开售：保持程序运行，开售后自动查询完整路线；等待期间可取消。"
+        )
+        ttk.Label(
+            main, text=text, wraplength=520, justify="left",
+        ).pack(anchor="w")
+        choice = tk.StringVar(value="cancel")
+
+        def pick(value: str) -> None:
+            choice.set(value)
+            try:
+                dialog.grab_release()
+            except Exception:
+                pass
+            dialog.destroy()
+
+        buttons = ttk.Frame(main)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(
+            buttons, text="立即参考查询（现在）", style="Accent.TButton",
+            command=lambda: pick("reference"),
+        ).pack(side="left")
+        ttk.Button(
+            buttons, text="等待开售并自动查询", command=lambda: pick("wait"),
+        ).pack(side="left", padx=8)
+        ttk.Button(buttons, text="取消", command=lambda: pick("cancel")).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        dialog.update_idletasks()
+        dialog_w = max(580, dialog.winfo_reqwidth())
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog_w) // 2)
+        y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_reqheight()) // 2)
+        dialog.geometry(f"+{x}+{y}")
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return choice.get()
+
     def _cancel_route_wait(self) -> None:
         self.route_wait_token += 1
         try:
@@ -2640,6 +2689,8 @@ class TicketHunterApp(tk.Tk):
             if dates[idx] < dates[idx - 1]:
                 messagebox.showerror("日期错误", f"第 {idx + 1} 程日期不能早于前一程", parent=self)
                 return
+        reference_mode = False
+        reference_blocked_dates: set[str] = set()
         blockers = th.route_train_presale_blockers(leg_types, dates)
         if blockers:
             lines = []
@@ -2648,41 +2699,43 @@ class TicketHunterApp(tk.Tk):
                 lines.append(
                     f"第 {blocker['leg']} 程火车（{blocker['date']}）预计 {sale_text} 开售"
                 )
-            if not messagebox.askyesno(
-                "火车段尚未开售",
-                "多段路线的火车段必须已开售才能查询：\n\n"
-                + "\n".join(lines)
-                + "\n\n是否让程序等待火车段开售，并在开售后自动重试查询？\n"
-                "等待期间请保持程序运行；再次点击「取消等待开售」可中止。\n"
-                "（具体车站起售时间以 12306 为准）",
-                parent=self,
-            ):
+            action = self._ask_route_presale_action(lines)
+            if action == "cancel":
                 self.r_status.set("火车段尚未开售")
-                self.append_log("多段路线：火车段尚未开售，未启动等待")
+                self.append_log("多段路线：火车段尚未开售，未继续查询")
                 return
-            blocked_indexes = {int(b["leg"]) - 1 for b in blockers}
-            check_legs: list[tuple[str, str, str]] = []
-            seen_check: set[tuple[str, str, str]] = set()
-            for variant in variants:
-                for idx in sorted(blocked_indexes):
-                    if leg_types[idx] != "train":
-                        continue
-                    key = (variant[idx], variant[idx + 1], dates[idx])
-                    if key not in seen_check:
-                        seen_check.add(key)
-                        check_legs.append(key)
-            purpose_codes = th.TICKET_PURPOSE_CODES.get(self.r_ticket_type.get(), "ADULT")
-            self._start_route_presale_wait(blockers, check_legs, purpose_codes)
-            return
+            if action == "wait":
+                blocked_indexes = {int(b["leg"]) - 1 for b in blockers}
+                check_legs: list[tuple[str, str, str]] = []
+                seen_check: set[tuple[str, str, str]] = set()
+                for variant in variants:
+                    for idx in sorted(blocked_indexes):
+                        if leg_types[idx] != "train":
+                            continue
+                        key = (variant[idx], variant[idx + 1], dates[idx])
+                        if key not in seen_check:
+                            seen_check.add(key)
+                            check_legs.append(key)
+                purpose_codes = th.TICKET_PURPOSE_CODES.get(self.r_ticket_type.get(), "ADULT")
+                self._start_route_presale_wait(blockers, check_legs, purpose_codes)
+                return
+            reference_mode = True
+            reference_blocked_dates = {str(b["date"]) for b in blockers}
+            self.append_log(
+                "多段路线：火车段尚未开售，立即使用当前可售日期的参考班次查询"
+                "（参考规划，不是目标日期真实余票）"
+            )
         today = date_cls.today()
         checked_train_dates: set[str] = set()
         for idx, leg_type in enumerate(leg_types):
             day = datetime.strptime(dates[idx], "%Y-%m-%d").date()
             if leg_type == "train":
                 if dates[idx] not in checked_train_dates:
+                    checked_train_dates.add(dates[idx])
+                    if dates[idx] in reference_blocked_dates:
+                        continue
                     if not self._check_train_date(dates[idx]):
                         return
-                    checked_train_dates.add(dates[idx])
             elif day < today:
                 messagebox.showerror("日期错误", f"第 {idx + 1} 程（航班）日期不能早于今天。", parent=self)
                 return
@@ -2721,12 +2774,13 @@ class TicketHunterApp(tk.Tk):
         self._start_activity()
         self.route_query_btn.configure(state="disabled", text="正在搜索组合")
         extra = "，含航班需启动浏览器" if "飞" in pattern else ""
+        reference_prefix = "参考查询（火车段未开售）· " if reference_mode else ""
         if len(variants) > 1:
             self.r_status.set(
-                f"查询中（{leg_count} 段，{len(variants)} 个中转候选组合{extra}，可能较慢）…"
+                f"{reference_prefix}查询中（{leg_count} 段，{len(variants)} 个中转候选组合{extra}，可能较慢）…"
             )
         else:
-            self.r_status.set(f"查询中（{leg_count} 段{extra}）…")
+            self.r_status.set(f"{reference_prefix}查询中（{leg_count} 段{extra}）…")
 
         def worker():
             fclient = None
@@ -2741,6 +2795,10 @@ class TicketHunterApp(tk.Tk):
                 seen_errors: set[str] = set()
                 leg_cache: dict[tuple, list[dict]] = {}
                 cache_errors: dict[tuple, str] = {}
+                reference_proxy_dates = [
+                    (date_cls.today() + timedelta(days=offset)).strftime("%Y-%m-%d")
+                    for offset in (1, 2, 3, 0)
+                ]
 
                 def get_leg_options(idx, start_city, end_city, date_s, leg_type):
                     key = (leg_type, start_city, end_city, date_s)
@@ -2760,11 +2818,31 @@ class TicketHunterApp(tk.Tk):
                         else:
                             fc = tclient.station_code(start_city)
                             tc = tclient.station_code(end_city)
-                            trains = tclient.query(date_s, fc, tc, purpose_codes=purpose)
+                            reference_leg = (
+                                reference_mode and date_s in reference_blocked_dates
+                            )
+                            query_dates = reference_proxy_dates if reference_leg else [date_s]
+                            trains = []
+                            for query_date in query_dates:
+                                try:
+                                    trains = tclient.query(
+                                        query_date, fc, tc, purpose_codes=purpose
+                                    )
+                                except Exception:
+                                    if not reference_leg:
+                                        raise
+                                    trains = []
+                                if trains or not reference_leg:
+                                    break
+                            if reference_leg:
+                                for train in trains:
+                                    train.query_date = date_s
+                                kind_text = "参考火车票（未开售）"
+                            else:
+                                kind_text = "火车票"
                             options = th.build_train_leg_options(
                                 trains, seats, ticket_type=ticket_type, high_speed_only=high_speed
                             )
-                            kind_text = "火车票"
                     except Exception as exc:
                         msg = f"第 {idx + 1} 程（{start_city}→{end_city}）查询失败：{exc}"
                         cache_errors[key] = msg
@@ -2820,6 +2898,8 @@ class TicketHunterApp(tk.Tk):
                     "pattern": pattern, "variants": len(variants),
                     "weight": (price_weight, time_weight, wait_weight),
                     "max_per_leg": max_per_leg,
+                    "reference": reference_mode,
+                    "reference_blocked_dates": sorted(reference_blocked_dates),
                 }
                 self.post(self._render_route_results, final_combos, context, True)
             except Exception as exc:
@@ -2843,8 +2923,14 @@ class TicketHunterApp(tk.Tk):
             self.route_best = None
             self.r_detail.set(ROUTE_HINT)
             if announce:
-                self.r_status.set("没有满足条件的方案，尝试放宽中转时间或调整后续日期")
-                self.append_log("多段路线搜索：没有满足条件的方案")
+                prefix = (
+                    "参考查询（火车段未开售，使用当前可售日期班次）："
+                    if context.get("reference") else ""
+                )
+                self.r_status.set(
+                    prefix + "没有满足条件的方案，尝试放宽中转时间或调整后续日期"
+                )
+                self.append_log(prefix + "多段路线搜索：没有满足条件的方案")
             return
         for idx, combo in enumerate(combos):
             legs = combo.get("legs") or []
@@ -2884,15 +2970,27 @@ class TicketHunterApp(tk.Tk):
         self.route_best = combos[0]
         best = combos[0]
         codes = "+".join(str(leg.get("code", "")) for leg in best.get("legs") or [])
+        reference = bool(context.get("reference"))
+        prefix = "参考方案（火车段未开售）· " if reference else ""
         self.r_status.set(
-            f"{len(combos)} 个方案 · 最优 {codes} · ¥{best.get('total_price', 0):.0f} · "
+            f"{prefix}{len(combos)} 个方案 · 最优 {codes} · ¥{best.get('total_price', 0):.0f} · "
             f"{int(round(best.get('total_min', 0)))}分"
         )
         self.append_log(
-            f"最优多段方案（{best.get('mode', '')}）：{codes}，总价约 ¥{best.get('total_price', 0):.0f}"
+            f"{prefix}最优多段方案（{best.get('mode', '')}）：{codes}，"
+            f"总价约 ¥{best.get('total_price', 0):.0f}"
         )
-        if self.r_auto_open.get():
+        if reference:
+            blocked = ",".join(context.get("reference_blocked_dates") or [])
+            self.append_log(
+                "注意：以上火车段使用当前可售日期的参考车次时刻，不是目标日期的真实余票"
+                + (f"（未开售日期: {blocked}）" if blocked else "")
+                + "；开售后请重新搜索或使用等待开售功能。"
+            )
+        if self.r_auto_open.get() and not reference:
             self._open_route_pages(best)
+        elif self.r_auto_open.get() and reference:
+            self.append_log("参考方案不会自动打开购票页，请开售后重新查询后再打开。")
 
     def _on_route_select(self, event=None) -> None:
         selection = self.route_tree.selection()
@@ -2920,6 +3018,8 @@ class TicketHunterApp(tk.Tk):
         total_min = int(round(combo.get("total_min", 0)))
         hours, minutes = divmod(max(0, total_min), 60)
         text = "选中方案：" + " + ".join(parts)
+        if self.route_context.get("reference"):
+            text = "参考方案（火车段未开售，使用当前可售日期参考车次）｜" + text
         text += f" = ¥{combo.get('total_price', 0):g}"
         if waits:
             text += " ｜ 中转等待 " + " + ".join(waits)
@@ -2944,6 +3044,11 @@ class TicketHunterApp(tk.Tk):
 
     def _open_route_pages(self, combo: dict) -> None:
         try:
+            if self.route_context.get("reference"):
+                self.append_log(
+                    "提示：当前为参考方案，火车段尚未开售；打开的是参考车次的购票页，"
+                    "开售后需重新查询确认。"
+                )
             opened = 0
             for leg in combo.get("legs") or []:
                 date_s = leg.get("date") or leg["dep"].strftime("%Y-%m-%d")
