@@ -364,6 +364,8 @@ class CoreTests(unittest.TestCase):
         ]
         self.assertEqual(th.infer_station_sale_hhmm(trains), "1545")
         self.assertEqual(th.infer_station_sale_hhmm([FakeTrain("bad")]), "")
+        self.assertEqual(th.sale_time_hhmm("202612241545"), "1545")
+        self.assertEqual(th.sale_time_hhmm("bad"), "")
 
     def test_route_train_presale_blockers(self):
         blockers = th.route_train_presale_blockers(

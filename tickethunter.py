@@ -399,13 +399,20 @@ def train_presale_plan(
     return result
 
 
+def sale_time_hhmm(raw: str) -> str:
+    """把 12306 的 sale_time（如 202612241545）转为每日起售时间 HH:MM。"""
+    text = str(raw or "")
+    if len(text) == 12 and text.isdigit():
+        return text[8:12]
+    return ""
+
+
 def infer_station_sale_hhmm(trains: list[Train]) -> str:
     """从 12306 车次行里的 sale_time 推测车站每日起售时间（HH:MM）。"""
     counts: dict[str, int] = {}
     for train in trains:
-        raw = str(getattr(train, "sale_time", "") or "")
-        if len(raw) == 12 and raw.isdigit():
-            hhmm = raw[8:12]
+        hhmm = sale_time_hhmm(getattr(train, "sale_time", ""))
+        if hhmm:
             counts[hhmm] = counts.get(hhmm, 0) + 1
     if not counts:
         return ""

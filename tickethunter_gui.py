@@ -2292,6 +2292,9 @@ class TicketHunterApp(tk.Tk):
         ttk.Button(
             btn_frame, text="打开选中方案", command=lambda: self.open_route_pages("selected")
         ).pack(side="left", padx=8)
+        ttk.Button(
+            btn_frame, text="加入监控/自动下单", command=self.add_route_tasks
+        ).pack(side="left", padx=(0, 8))
         ttk.Label(
             btn_frame, text="飞=飞机 铁=火车/高铁 · 中转地可逗号填多个", foreground="#6b7280"
         ).pack(side="left", padx=10)
@@ -2842,6 +2845,7 @@ class TicketHunterApp(tk.Tk):
                 seen_errors: set[str] = set()
                 leg_cache: dict[tuple, list[dict]] = {}
                 cache_errors: dict[tuple, str] = {}
+                sale_time_hints: dict[str, str] = {}
                 reference_proxy_dates = [
                     (date_cls.today() + timedelta(days=offset)).strftime("%Y-%m-%d")
                     for offset in (1, 2, 3, 0)
@@ -2881,6 +2885,10 @@ class TicketHunterApp(tk.Tk):
                                     trains = []
                                 if trains or not reference_leg:
                                     break
+                            for train in trains:
+                                hhmm = th.sale_time_hhmm(train.sale_time)
+                                if hhmm:
+                                    sale_time_hints[f"{train.code}|{date_s}"] = hhmm
                             if reference_leg:
                                 for train in trains:
                                     train.query_date = date_s
@@ -2947,6 +2955,7 @@ class TicketHunterApp(tk.Tk):
                     "max_per_leg": max_per_leg,
                     "reference": reference_mode,
                     "reference_blocked_dates": sorted(reference_blocked_dates),
+                    "sale_time_hints": dict(sale_time_hints),
                 }
                 self.post(self._render_route_results, final_combos, context, True)
             except Exception as exc:
@@ -3129,6 +3138,222 @@ class TicketHunterApp(tk.Tk):
                 self.append_log("提示：12306 购票页需手动切换到对应票种（如学生票），并确认乘车人符合该票种条件。")
         except Exception as exc:
             self.append_log(f"打开购票页失败: {exc}")
+
+    def _route_auto_book_ready(self) -> str:
+        if not self.book_logged_in:
+            return "请先到「下单」页扫码登录 12306，或导入 Cookie 文件。"
+        if self._manual_passenger_mode():
+            if not (self.b_passenger.get().strip() and self.b_idno.get().strip()):
+                return "手动乘客需要同时填写姓名和证件号，或改用「选择乘车人/偏好…」多选乘车人。"
+        elif not self._selected_passengers:
+            return "请先到「下单」页点「读取乘车人」，并在「选择乘车人/偏好…」中至少选择 1 位乘车人。"
+        return ""
+
+    def _ask_route_monitor_action(
+        self, train_legs: list[dict], flight_count: int, auto_ready_reason: str,
+    ) -> str:
+        """返回 monitor / book / cancel，决定是否把多段路线火车段接入监控并自动下单。"""
+        dialog = tk.Toplevel(self)
+        dialog.title("多段路线加入监控")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG)
+        main = ttk.Frame(dialog, padding=14)
+        main.pack(fill="both", expand=True)
+        leg_lines = []
+        for leg in train_legs:
+            date_s = leg.get("date") or leg["dep"].strftime("%Y-%m-%d")
+            leg_lines.append(
+                f"  {leg.get('code', '')} {leg.get('from', '')}→{leg.get('to', '')} "
+                f"{date_s} {leg.get('dep', '')} {leg.get('seat', '')}"
+            )
+        text = (
+            "将把以下火车段作为独立任务加入监控：\n"
+            + "\n".join(leg_lines)
+            + "\n\n"
+        )
+        if flight_count:
+            text += (
+                f"该方案还包含 {flight_count} 个航班段；航班暂不支持自动下单，"
+                "需要在携程手动购买。\n\n"
+            )
+        text += (
+            "日期尚未开售的火车段会启用预售等待，并尽量使用已识别的起售时间。\n"
+            "自动下单会使用「下单」页当前选好的乘车人/偏好；每个火车段分别提交订单，"
+            "多个火车段可能只成功一部分。\n"
+            "开始监控后，命中可购票会按任务逐个尝试自动下单；成功后需在 30 分钟内支付，"
+            "多个火车段会有多个订单，请分别核对。"
+        )
+        if auto_ready_reason:
+            text += f"\n\n自动下单当前不可用：{auto_ready_reason}"
+        ttk.Label(main, text=text, wraplength=570, justify="left").pack(anchor="w")
+        choice = tk.StringVar(value="cancel")
+
+        def pick(value: str) -> None:
+            choice.set(value)
+            try:
+                dialog.grab_release()
+            except Exception:
+                pass
+            dialog.destroy()
+
+        buttons = ttk.Frame(main)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(
+            buttons, text="仅监控并开始", command=lambda: pick("monitor"),
+        ).pack(side="left")
+        ttk.Button(
+            buttons, text="自动下单并开始", style="Accent.TButton",
+            command=lambda: pick("book"),
+        ).pack(side="left", padx=8)
+        ttk.Button(buttons, text="取消", command=lambda: pick("cancel")).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        dialog.update_idletasks()
+        dialog_w = max(640, dialog.winfo_reqwidth())
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog_w) // 2)
+        y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_reqheight()) // 2)
+        dialog.geometry(f"+{x}+{y}")
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return choice.get()
+
+    def _restart_monitor_after_stop(self) -> None:
+        if self._closing:
+            return
+        if self.monitor_thread and self.monitor_thread.is_alive():
+            self.after(300, self._restart_monitor_after_stop)
+            return
+        try:
+            self.notebook.select(self.monitor_tab)
+        except Exception:
+            pass
+        self.start_monitor()
+
+    def add_route_tasks(self) -> None:
+        """把多段路线选中的火车段加入监控，并可自动下单；航班段需手动购买。"""
+        selection = self.route_tree.selection()
+        combo = None
+        if selection and selection[0] in self.route_rows:
+            combo = self.route_rows[selection[0]]
+        elif self.route_best is not None:
+            combo = self.route_best
+        if not combo:
+            messagebox.showinfo("提示", "请先搜索多段路线，并选中一个方案。", parent=self)
+            return
+        if self.route_query_thread and self.route_query_thread.is_alive():
+            messagebox.showinfo("提示", "路线仍在搜索中，请搜索完成后再加入监控。", parent=self)
+            return
+        legs = combo.get("legs") or []
+        train_legs = [leg for leg in legs if leg.get("leg_type") == "train"]
+        if not train_legs:
+            messagebox.showinfo(
+                "仅航班方案",
+                "该方案没有火车段，无法加入火车监控/自动下单；请到携程手动购买航班。",
+                parent=self,
+            )
+            return
+        flight_count = sum(1 for leg in legs if leg.get("leg_type") == "flight")
+        reason = self._route_auto_book_ready()
+        action = self._ask_route_monitor_action(train_legs, flight_count, reason)
+        if action == "cancel":
+            return
+        auto_book = action == "book"
+        if auto_book and reason:
+            messagebox.showwarning("自动下单条件未满足", reason, parent=self)
+            try:
+                self.notebook.select(self.book_tab)
+            except Exception:
+                pass
+            return
+
+        context = dict(self.route_context or {})
+        hints = context.get("sale_time_hints") or {}
+        reference_blocked = {str(d) for d in (context.get("reference_blocked_dates") or [])}
+        ticket_type = self.r_ticket_type.get()
+        tasks = self.config_data.setdefault("tasks", [])
+        existing_names = {str(task.get("name", "")) for task in tasks}
+        added: list[str] = []
+        for leg in train_legs:
+            date_s = leg.get("date") or leg["dep"].strftime("%Y-%m-%d")
+            code = str(leg.get("code", ""))
+            from_s = str(leg.get("from", ""))
+            to_s = str(leg.get("to", ""))
+            seat = str(leg.get("seat", ""))
+            hhmm = str(hints.get(f"{code}|{date_s}", "") or "")
+            try:
+                info = th.train_presale_info(date_s, sale_time=hhmm or "")
+                presale_wait = not bool(info.get("on_sale"))
+            except Exception:
+                presale_wait = False
+            if date_s in reference_blocked:
+                presale_wait = True
+            sale_time = hhmm if presale_wait else ""
+            suffix = " 自动下单" if auto_book else ""
+            name = f"多段联动 {from_s}→{to_s} {date_s} {code} {seat}{suffix}"
+            if name in existing_names:
+                continue
+            task = {
+                "type": "train",
+                "name": name,
+                "date": date_s,
+                "from": from_s,
+                "to": to_s,
+                "seats": [seat] if seat else [],
+                "ticket_type": ticket_type,
+                "train_kind": "全部",
+                "presale_wait": presale_wait,
+                "sale_time": sale_time,
+                "sale_advance": 0,
+                "auto_book": auto_book,
+                "trains": [code] if code else [],
+                "depart_after": "",
+                "depart_before": "",
+                "allow_waitlist": True,
+                "min_count": 1,
+                "enabled": True,
+                "interval": 5,
+                "sale_burst": True,
+                "auto_open": False,
+                "continue_after_book": auto_book,
+            }
+            tasks.append(task)
+            existing_names.add(name)
+            added.append(name)
+            if presale_wait and not sale_time:
+                self.append_log(
+                    f"[路线联动] 未识别 {code} 的起售时间，将按开售日 00:00 等待；"
+                    "请留意车站实际起售时间。"
+                )
+        if not added:
+            messagebox.showinfo(
+                "提示", "这些火车段任务已经存在，未重复添加。", parent=self,
+            )
+            return
+        self.save_config()
+        self.refresh_tasks()
+        self.append_log(
+            f"[路线联动] 已加入 {len(added)} 个火车段任务"
+            f"（{'命中自动下单' if auto_book else '仅监控'}），"
+            "航班段需手动购买，多个火车段分别提交订单。"
+        )
+        try:
+            self.notebook.select(self.monitor_tab)
+        except Exception:
+            pass
+        if self.monitor_thread and self.monitor_thread.is_alive():
+            if messagebox.askyesno(
+                "监控运行中",
+                "新任务已加入，但当前监控仍使用旧任务列表。\n\n"
+                "是否立即停止当前监控并重新开始，让新任务生效？",
+                parent=self,
+            ):
+                self.append_log("[路线联动] 正在重启监控以启用新任务")
+                self.stop_monitor()
+                self.after(300, self._restart_monitor_after_stop)
+            else:
+                self.append_log("[路线联动] 新任务已加入；请稍后手动停止并重新开始监控")
+        else:
+            self.start_monitor()
 
     def _route_failed(self, message: str) -> None:
         self.r_status.set("搜索失败")
@@ -3630,6 +3855,7 @@ class TicketHunterApp(tk.Tk):
                     if (
                         stop_after_book and (auto_book_done or auto_book_uncertain)
                         and task.get("type", "train") == "train" and task.get("auto_book")
+                        and not task.get("continue_after_book")
                     ):
                         skip_text = (
                             "已由其他候选下单，跳过" if auto_book_done
@@ -3859,7 +4085,7 @@ class TicketHunterApp(tk.Tk):
         self.b_pax_summary = tk.StringVar(value="未选择（可直接填写上方单乘客）")
         self.book_status = tk.StringVar(value="尚未登录")
 
-        cond = ttk.LabelFrame(tab, text="订单信息（自动下单为实验性功能，请先用查询页确认车次）", padding=6)
+        cond = ttk.LabelFrame(tab, text="订单信息（本页用于登录、乘车人与手动提交；自动下单由监控任务触发）", padding=6)
         cond.pack(fill="x")
         self._entry_row(
             cond,
@@ -3932,7 +4158,9 @@ class TicketHunterApp(tk.Tk):
             "1) 在「火车/高铁」页查询并选中车次 → 点「填入下单页」，自动带上日期、区间、车次、席别和票种。\n"
             "2) 点「① 扫码登录 12306」用 App 扫码，或导入浏览器导出的 cookie JSON。\n"
             "3) 点「② 提交订单」尝试下单；成功后可在弹窗里打开待支付订单页，或随时点「③ 待支付订单」，须在 30 分钟内自行支付。\n\n"
-            "提示：自动下单受 12306 改版及滑块/短信验证影响，属实验性功能；失败时请用「监控」页人工购票。"
+            "提示：自动下单不是本页按钮——请在「火车/高铁」页勾选「命中自动下单」并加入监控，"
+            "或在「多段路线」结果中点「加入监控/自动下单」。自动下单受 12306 改版及滑块/短信验证影响，属实验性功能。\n"
+            "多段路线只有火车段可自动下单；航班段需在携程手动购买。多段路线的多个火车段会拆成独立任务、分别提交订单，可能只成功部分。\n"
             "乘客与偏好只存内存，不写入配置文件，也不保存账号密码。\n"
             "「选择乘车人/偏好」可多选最多 5 人，双击已选乘客行或点「切换所选行票种」可逐人切换票种；座位/铺位/静音未开放时会自动降级。\n"
             "监控自动下单会临时使用本页乘客与偏好；二维码过期请重新点「扫码登录」。",
