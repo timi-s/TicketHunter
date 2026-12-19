@@ -148,6 +148,11 @@ class TicketHunterApp(tk.Tk):
         self.task_status: dict[str, str] = {}
         self.train_view = None
         self.flight_view = None
+        self.plan_query_thread: threading.Thread | None = None
+        self.plan_rows: dict[str, dict] = {}
+        self.plan_reference = False
+        self.plan_sale_time = ""
+        self.plan_query = {}
         self.train_sort_col = None
         self.train_sort_rev = False
         self.flight_sort_col = None
@@ -239,6 +244,7 @@ class TicketHunterApp(tk.Tk):
                 "monitor": getattr(self, "monitor_tab", None),
                 "book": getattr(self, "book_tab", None),
                 "settings": getattr(self, "settings_tab", None),
+                "plan": getattr(self, "plan_tab", None),
             }
             for key, tab_widget in tab_keys.items():
                 if tab_widget is not None and str(selected_tab) == str(tab_widget):
@@ -290,6 +296,14 @@ class TicketHunterApp(tk.Tk):
                     "after": self.f_after.get(),
                     "before": self.f_before.get(),
                     "interval": self.f_interval.get(),
+                }
+            if hasattr(self, "p_from"):
+                state["plan"] = {
+                    "from": self.p_from.get(),
+                    "to": self.p_to.get(),
+                    "date": self.p_date.get(),
+                    "seat": self.p_seat.get(),
+                    "ticket_type": self.p_ticket_type.get(),
                 }
             if hasattr(self, "r_mode"):
                 state["route"] = {
@@ -532,6 +546,20 @@ class TicketHunterApp(tk.Tk):
                 except Exception:
                     pass
 
+            plan_state = state.get("plan") if isinstance(state.get("plan"), dict) else {}
+            if plan_state:
+                self.p_from.set(str(plan_state.get("from") or self.p_from.get()).strip())
+                self.p_to.set(str(plan_state.get("to") or self.p_to.get()).strip())
+                self.p_date.set(safe_date(plan_state.get("date"), default_date))
+                self.p_seat.set(
+                    str(plan_state.get("seat") or self.p_seat.get())
+                    if str(plan_state.get("seat") or "") in th.SEAT_CODES
+                    else "二等座"
+                )
+                self.p_ticket_type.set(
+                    pick(plan_state.get("ticket_type"), th.TRAIN_TICKET_TYPES, "成人票")
+                )
+
             if "cart_stop_after_book" in state:
                 try:
                     self.cart_stop_after_book.set(bool(state.get("cart_stop_after_book")))
@@ -543,6 +571,7 @@ class TicketHunterApp(tk.Tk):
                 "train": self.train_tab, "flight": self.flight_tab,
                 "route": self.route_tab, "monitor": self.monitor_tab,
                 "book": self.book_tab, "settings": self.settings_tab,
+                "plan": self.plan_tab,
             }
             restored_tab = False
             if tab_key == "combo":
@@ -701,7 +730,7 @@ class TicketHunterApp(tk.Tk):
             font=("Microsoft YaHei UI", 16, "bold"),
         )
         c.create_text(
-            82, 51, text="12306 火车票/高铁票  ·  携程机票  ·  多段路线（含空铁/铁铁）  ·  实时监控  ·  Ctrl+K 命令面板",
+            82, 51, text="12306 火车票/高铁票  ·  携程机票  ·  多段路线  ·  智能方案  ·  实时监控  ·  Ctrl+K 命令面板",
             anchor="w", fill="#94a3b8", font=("Microsoft YaHei UI", 9),
         )
         status_item = c.create_text(
@@ -1019,6 +1048,7 @@ class TicketHunterApp(tk.Tk):
             ("切换到监控", "Ctrl+4", lambda: self._switch_tab(3)),
             ("切换到下单", "Ctrl+5", lambda: self._switch_tab(4)),
             ("切换到设置", "Ctrl+6", lambda: self._switch_tab(5)),
+        ("切换到智能方案", "Ctrl+7", lambda: self._switch_tab(6)),
             ("查询火车票", "执行当前页 12306 余票查询", self.query_trains),
             ("查询机票", "执行当前页携程航班查询", self.query_flights),
             ("搜索多段路线", "执行多段路线搜索（1~3 段，飞/铁任意组合，含空铁/铁铁）", self.query_route),
@@ -1158,6 +1188,8 @@ class TicketHunterApp(tk.Tk):
                 self.query_flights()
             elif current == str(self.route_tab):
                 self.query_route()
+            elif current == str(self.plan_tab):
+                self.query_plans()
         except Exception:
             pass
         return "break"
@@ -1433,12 +1465,14 @@ class TicketHunterApp(tk.Tk):
         self.monitor_tab = ttk.Frame(self.notebook, padding=10)
         self.book_tab = ttk.Frame(self.notebook, padding=10)
         self.settings_tab = ttk.Frame(self.notebook, padding=10)
+        self.plan_tab = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.train_tab, text="火车/高铁")
         self.notebook.add(self.flight_tab, text="机票")
         self.notebook.add(self.route_tab, text="多段路线")
         self.notebook.add(self.monitor_tab, text="监控")
         self.notebook.add(self.book_tab, text="下单")
         self.notebook.add(self.settings_tab, text="设置")
+        self.notebook.add(self.plan_tab, text="智能方案")
 
         self._build_train_tab()
         self._build_flight_tab()
@@ -1446,6 +1480,7 @@ class TicketHunterApp(tk.Tk):
         self._build_monitor_tab()
         self._build_book_tab()
         self._build_settings_tab()
+        self._build_plan_tab()
 
     def _entry_row(self, parent, items, row, pad=0):
         """items: [(label, var, width[, kind][, values]), ...]；kind 可为 date/time/combo。"""
@@ -5296,6 +5331,307 @@ class TicketHunterApp(tk.Tk):
                 parent=self,
             )
         return True
+
+    # ------------------------------------------------------------------
+    # 智能方案页
+    # ------------------------------------------------------------------
+    def _build_plan_tab(self) -> None:
+        tab = self.plan_tab
+        default_date = (date_cls.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+        self.p_from = tk.StringVar(value="北京")
+        self.p_to = tk.StringVar(value="上海")
+        self.p_date = tk.StringVar(value=default_date)
+        self.p_seat = tk.StringVar(value="二等座")
+        self.p_ticket_type = tk.StringVar(value="成人票")
+        self.p_status = tk.StringVar(
+            value="只填出发地、目的地、日期；未开售时自动给出参考班次，可直接预约抢票"
+        )
+        ttk.Label(
+            tab,
+            text="只输入乘车需求，生成直达火车方案；选中一行后直接点『抢票所选方案』。"
+                 "目标日期未开售时，会用当前可售日期的同区间班次作为参考，并自动创建预售抢票任务。",
+            wraplength=1100, justify="left", foreground="#334155",
+        ).pack(anchor="w", pady=(0, 6))
+        cond = ttk.LabelFrame(tab, text="乘车需求", padding=10)
+        cond.pack(fill="x")
+        self._entry_row(
+            cond,
+            [
+                ("出发地", self.p_from, 12),
+                ("目的地", self.p_to, 12),
+                ("日期", self.p_date, 12, "date"),
+                ("席别", self.p_seat, 10, "combo", tuple(th.SEAT_CODES.keys())),
+                ("票种", self.p_ticket_type, 8, "combo", th.TRAIN_TICKET_TYPES),
+            ],
+            row=0,
+        )
+        btn_frame = ttk.Frame(tab)
+        btn_frame.pack(fill="x", pady=(8, 0))
+        self.plan_query_btn = ttk.Button(
+            btn_frame, text="生成方案", style="Accent.TButton", command=self.query_plans
+        )
+        self.plan_query_btn.pack(side="left")
+        ttk.Button(
+            btn_frame, text="抢票所选方案", style="Accent.TButton",
+            command=lambda: self.grab_plan(auto_book=True)
+        ).pack(side="left", padx=8)
+        ttk.Button(
+            btn_frame, text="仅监控所选方案", command=lambda: self.grab_plan(auto_book=False)
+        ).pack(side="left")
+        ttk.Label(btn_frame, textvariable=self.p_status).pack(side="right")
+
+        cols = ["rank", "code", "from", "dep", "to", "arr", "dur", "seat", "avail", "price", "state"]
+        widths = [44, 84, 96, 86, 96, 86, 66, 80, 80, 80, 70]
+        self.plan_tree = self._tree_with_scroll(tab, cols, widths)
+        for col, title in zip(
+            cols,
+            ["序号", "车次", "出发站", "出发", "到达站", "到达", "历时", "席别",
+             "余票", "参考价", "状态"],
+        ):
+            self.plan_tree.heading(col, text=title)
+        self.plan_tree.bind("<Button-3>", self._plan_context_menu)
+
+    def _plan_context_menu(self, event) -> None:
+        row = self.plan_tree.identify_row(event.y)
+        if row:
+            self.plan_tree.selection_set(row)
+            self.plan_tree.focus(row)
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="抢票此方案", command=lambda: self.grab_plan(auto_book=True))
+        menu.add_command(label="仅监控此方案", command=lambda: self.grab_plan(auto_book=False))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+
+    def query_plans(self) -> None:
+        if self.plan_query_thread and self.plan_query_thread.is_alive():
+            return
+        date_s = self.p_date.get().strip()
+        if not self._valid_date(date_s):
+            messagebox.showerror("日期错误", "日期格式应为 YYYY-MM-DD", parent=self)
+            return
+        from_s, to_s = self.p_from.get().strip(), self.p_to.get().strip()
+        if not from_s or not to_s:
+            messagebox.showerror("条件错误", "请填写出发地和目的地", parent=self)
+            return
+        if from_s == to_s:
+            messagebox.showerror("条件错误", "出发地和目的地不能相同", parent=self)
+            return
+        try:
+            if datetime.strptime(date_s, "%Y-%m-%d").date() < date_cls.today():
+                messagebox.showerror("日期错误", "日期不能早于今天", parent=self)
+                return
+        except ValueError:
+            return
+        seat = self.p_seat.get()
+        ticket_type = self.p_ticket_type.get()
+        purpose = th.TICKET_PURPOSE_CODES.get(ticket_type, "ADULT")
+        self._start_activity()
+        self.plan_query_btn.configure(state="disabled", text="正在生成方案")
+        self.p_status.set("正在生成方案…")
+        self.plan_rows.clear()
+        for iid in self.plan_tree.get_children():
+            self.plan_tree.delete(iid)
+        self.append_log(f"[智能方案] 查询 {from_s}→{to_s} {date_s}，席别 {seat}")
+
+        def worker() -> None:
+            try:
+                client = th.Train12306(stations_file=str(STATIONS_FILE))
+                fc = client.station_code(from_s)
+                tc = client.station_code(to_s)
+                reference = False
+                sale_time = ""
+                proxy_used = ""
+                try:
+                    trains = client.query(date_s, fc, tc, purpose_codes=purpose)
+                    for train in trains:
+                        train.query_date = date_s
+                except Exception as primary:
+                    proxy_trains: list[th.Train] = []
+                    for offset in (1, 2, 0):
+                        proxy_date = (
+                            date_cls.today() + timedelta(days=offset)
+                        ).strftime("%Y-%m-%d")
+                        try:
+                            proxy_trains = client.query(
+                                proxy_date, fc, tc, purpose_codes=purpose
+                            )
+                        except Exception:
+                            proxy_trains = []
+                            continue
+                        if proxy_trains:
+                            proxy_used = proxy_date
+                            break
+                    if not proxy_trains:
+                        raise RuntimeError(
+                            f"目标日期未查到班次（可能尚未开售），"
+                            f"当前可售日期的参考班次也没有查到：{primary}"
+                        ) from primary
+                    reference = True
+                    sale_time = th.infer_station_sale_hhmm(proxy_trains)
+                    trains = proxy_trains
+                    for train in trains:
+                        train.query_date = date_s
+                self.post(
+                    self._render_plans, trains, seat, ticket_type, date_s,
+                    from_s, to_s, reference, sale_time, proxy_used,
+                )
+            except Exception as exc:
+                self.post(self._plan_failed, str(exc))
+            finally:
+                self.post(
+                    lambda: self.plan_query_btn.configure(state="normal", text="生成方案")
+                )
+                self.post(self._stop_activity)
+
+        self.plan_query_thread = threading.Thread(target=worker, daemon=True)
+        self.plan_query_thread.start()
+
+    def _plan_failed(self, message: str) -> None:
+        self.p_status.set("生成方案失败")
+        self.append_log(f"[智能方案] 生成方案失败: {message}")
+        messagebox.showerror("生成方案失败", message, parent=self)
+
+    def _render_plans(
+        self, trains: list[th.Train], seat: str, ticket_type: str, date_s: str,
+        from_s: str, to_s: str, reference: bool, sale_time: str, proxy_used: str,
+    ) -> None:
+        self.plan_rows.clear()
+        for iid in self.plan_tree.get_children():
+            self.plan_tree.delete(iid)
+        self.plan_reference = bool(reference)
+        self.plan_sale_time = sale_time
+        self.plan_query = {
+            "date": date_s, "from": from_s, "to": to_s,
+            "seat": seat, "ticket_type": ticket_type,
+            "reference": bool(reference), "sale_time": sale_time,
+            "proxy_used": proxy_used,
+        }
+        trains.sort(key=lambda t: (t.start_time, t.code))
+        for idx, train in enumerate(trains):
+            raw = train.seats.get(seat, "")
+            price = train.price_for(seat, ticket_type)
+            if reference:
+                state_text = "参考"
+            elif th.is_waitlist_status(raw):
+                state_text = "候补"
+            elif th.availability_ok(raw, allow_waitlist=True, min_count=1):
+                state_text = "可抢"
+            else:
+                state_text = "无票"
+            values = [
+                idx + 1,
+                train.code,
+                train.from_station,
+                train.start_time,
+                train.to_station,
+                train.arrive_time,
+                train.duration,
+                seat,
+                raw or "—",
+                f"¥{price:g}" if price is not None else "—",
+                state_text,
+            ]
+            iid = self.plan_tree.insert(
+                "", "end", values=values, tags=("odd" if idx % 2 else "even",)
+            )
+            self.plan_rows[iid] = {
+                "train": train,
+                "code": train.code,
+                "date": date_s,
+                "from_city": from_s,
+                "to_city": to_s,
+                "seat": seat,
+                "ticket_type": ticket_type,
+                "reference": bool(reference),
+                "sale_time": sale_time,
+                "proxy_used": proxy_used,
+            }
+        if not trains:
+            self.p_status.set(
+                "未查到直达班次（可尝试更换席别，或到「多段路线」查询中转方案）"
+            )
+            self.append_log("[智能方案] 未查到直达班次")
+            return
+        children = self.plan_tree.get_children()
+        self.plan_tree.selection_set(children[0])
+        self.plan_tree.focus(children[0])
+        if reference:
+            extra = f"（参考自 {proxy_used} 的同区间班次）" if proxy_used else ""
+            self.p_status.set(
+                f"参考方案 {len(trains)} 个：目标日期尚未开售{extra}，"
+                "可直接点『抢票所选方案』创建预售抢票任务"
+            )
+            self.append_log(
+                f"[智能方案] 目标日期尚未开售，使用当前可售日期的参考班次"
+                f"{' ' + proxy_used if proxy_used else ''}；"
+                f"起售时间{'约 ' + sale_time if sale_time else '未识别'}。"
+            )
+        else:
+            self.p_status.set(
+                f"目标日期可查 {len(trains)} 个方案；选中后点『抢票所选方案』"
+            )
+            self.append_log(f"[智能方案] 目标日期查到 {len(trains)} 个直达方案")
+
+    def grab_plan(self, auto_book: bool = True) -> None:
+        selection = self.plan_tree.selection()
+        if not selection:
+            messagebox.showinfo("提示", "请先在方案列表中选择一行。", parent=self)
+            return
+        plan = self.plan_rows.get(selection[0])
+        if not plan:
+            messagebox.showinfo("提示", "选中的方案已失效，请重新生成方案。", parent=self)
+            return
+        if auto_book:
+            reason = self._auto_book_ready_reason()
+            if reason:
+                messagebox.showwarning("自动下单条件未满足", reason, parent=self)
+                try:
+                    self.notebook.select(self.book_tab)
+                except Exception:
+                    pass
+                return
+        sale_time = plan["sale_time"] if plan["reference"] else ""
+        settings = {
+            "date": plan["date"],
+            "from": plan["from_city"],
+            "to": plan["to_city"],
+            "seats": [plan["seat"]],
+            "ticket_type": plan["ticket_type"],
+            "presale_wait": bool(plan["reference"]),
+            "auto_book": bool(auto_book),
+            "sale_time": sale_time,
+            "sale_advance": 0,
+            "interval": 5,
+            "sale_burst": True,
+            "train_kind": "全部",
+            "trains": [plan["code"]],
+            "depart_after": "",
+            "depart_before": "",
+        }
+        if plan["reference"] and not sale_time:
+            self.append_log(
+                "[智能方案] 未识别起售时间，抢票任务将按开售日 00:00 等待，请留意实际起售时间"
+            )
+        added = self.add_train_task(
+            dates=[plan["date"]],
+            auto_book_override=bool(auto_book),
+            presale_wait_override=bool(plan["reference"]),
+            start_monitor_after=True,
+            smart=True,
+            form_settings=settings,
+            sale_time_override=sale_time,
+        )
+        if added:
+            self.append_log(
+                f"[智能方案] 已对 {plan['code']} {plan['date']} {plan['seat']} "
+                f"{'创建自动下单任务' if auto_book else '创建监控任务'}"
+                f"{'（目标日期未开售，等待预售）' if plan['reference'] else ''}"
+            )
 
     def _on_close(self) -> None:
         if self.monitor_thread and self.monitor_thread.is_alive():
