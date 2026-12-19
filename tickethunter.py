@@ -43,7 +43,7 @@ import threading
 import time
 import webbrowser
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import parsedate_to_datetime
@@ -320,7 +320,13 @@ def train_presale_info(
     hour, minute = 0, 0
     if sale_time:
         try:
-            hh, mm = str(sale_time).strip().split(":")
+            raw_time = str(sale_time).strip()
+            if ":" in raw_time:
+                hh, mm = raw_time.split(":", 1)
+            elif len(raw_time) == 4 and raw_time.isdigit():
+                hh, mm = raw_time[:2], raw_time[2:]
+            else:
+                raise ValueError("invalid sale_time")
             h, m = int(hh), int(mm)
             if 0 <= h <= 23 and 0 <= m <= 59:
                 hour, minute = h, m
@@ -411,11 +417,34 @@ def train_presale_plan(
     return result
 
 
+def smart_train_dates(base_date: str, mode: str, today: date | None = None) -> list[str]:
+    """生成智能抢票的备选日期；顺序即监控优先级，自动排除过去日期。"""
+    base = datetime.strptime(base_date, "%Y-%m-%d").date()
+    if mode == "base":
+        offsets = [0]
+    elif mode == "after2":
+        offsets = [0, 1, 2]
+    elif mode == "around1":
+        offsets = [0, 1, -1]
+    else:
+        offsets = [0, 1, -1, 2, -2, 3, -3]
+    floor = today or datetime.now().date()
+    result: list[str] = []
+    for offset in offsets:
+        candidate = base + timedelta(days=offset)
+        if candidate < floor:
+            continue
+        text = candidate.strftime("%Y-%m-%d")
+        if text not in result:
+            result.append(text)
+    return result
+
+
 def sale_time_hhmm(raw: str) -> str:
     """把 12306 的 sale_time（如 202612241545）转为每日起售时间 HH:MM。"""
     text = str(raw or "")
     if len(text) == 12 and text.isdigit():
-        return text[8:12]
+        return f"{text[8:10]}:{text[10:12]}"
     return ""
 
 
@@ -499,6 +528,14 @@ def availability_ok(raw: str | None, allow_waitlist: bool = False, min_count: in
         return True
     # 有些版本会把候补标记成 "候补" / "可候补"
     return False
+
+
+def is_waitlist_status(raw: str | None) -> bool:
+    """余票字段是否只是候补（不是可直接提交普通订单的余票）。"""
+    text = (raw or "").strip()
+    if "候补" not in text:
+        return False
+    return not (text in ("有", "充足") or text.isdigit())
 
 
 def split_csv(value: Any) -> list[str]:
@@ -2326,7 +2363,13 @@ def handle_train_task(
         return False
 
     matched.sort(key=lambda x: (x[0].start_time, x[0].code))
-    if auto_book:
+    bookable = [item for item in matched if not is_waitlist_status(item[2])]
+    if auto_book and not bookable:
+        LOG.info(
+            "[%s] 当前仅有候补席别，不执行普通自动下单；会发送候补提醒，"
+            "如需候补请到 12306 官方页面提交", name,
+        )
+    if auto_book and bookable:
         booking_passengers = task.get("passengers") if isinstance(task.get("passengers"), list) else None
         booking_preferences = {
             "seat_positions": task.get("seat_positions") or [],
@@ -2347,7 +2390,7 @@ def handle_train_task(
             safe_retry_stages = {
                 "submitOrderRequest", "initDc", "passengers", "checkOrderInfo", "getQueueCount",
             }
-            candidates = matched[:max_attempts]
+            candidates = bookable[:max_attempts]
             for attempt, (t, seat, raw) in enumerate(candidates, start=1):
                 try:
                     book_client._book_stage = ""

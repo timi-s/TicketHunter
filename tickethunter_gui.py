@@ -134,6 +134,7 @@ class TicketHunterApp(tk.Tk):
         self.qr_image = None
         self.flight_query_thread = None
         self.train_query_thread = None
+        self.smart_thread: threading.Thread | None = None
         self.route_results: list[dict] = []
         self.route_rows: dict[str, dict] = {}
         self.route_context: dict = {}
@@ -1630,6 +1631,9 @@ class TicketHunterApp(tk.Tk):
         )
         self.train_query_btn.pack(side="left")
         ttk.Button(btn_frame, text="加入监控", command=self.add_train_task).pack(side="left", padx=8)
+        ttk.Button(
+            btn_frame, text="智能抢票", style="Accent.TButton", command=self.make_smart_ticket
+        ).pack(side="left", padx=(0, 8))
         ttk.Button(btn_frame, text="填入下单页", command=self.fill_book_tab).pack(side="left")
         ttk.Label(btn_frame, text="双击车次打开购票页 · 预售任务未开售自动等待", foreground="#6b7280").pack(side="left", padx=16)
         ttk.Label(btn_frame, textvariable=self.t_status).pack(side="right")
@@ -1790,15 +1794,15 @@ class TicketHunterApp(tk.Tk):
         except Exception as exc:
             self.append_log(f"打开浏览器失败: {exc}")
 
-    def add_train_task(self) -> None:
+    def _train_form_settings(self) -> dict | None:
         date_s = self.t_date.get().strip()
         if not self._valid_date(date_s):
             messagebox.showerror("日期错误", "日期格式应为 YYYY-MM-DD")
-            return
+            return None
         from_s, to_s = self.t_from.get().strip(), self.t_to.get().strip()
         if not from_s or not to_s:
             messagebox.showerror("条件错误", "请填写出发站和到达站")
-            return
+            return None
         seats = self._selected_train_seats()
         ticket_type = self.t_ticket_type.get()
         presale_wait = bool(self.t_presale.get())
@@ -1806,21 +1810,67 @@ class TicketHunterApp(tk.Tk):
         sale_time = self.t_sale_time.get().strip()
         if sale_time and not self._valid_time(sale_time):
             messagebox.showerror("时间错误", "开售时间格式应为 HH:MM，或留空表示 00:00")
-            return
+            return None
         try:
             sale_advance = int(self.t_sale_advance.get().strip() or 0)
         except ValueError:
             messagebox.showerror("条件错误", "提前秒数需要是整数")
-            return
+            return None
         if not (0 <= sale_advance <= 3600):
             messagebox.showerror("条件错误", "提前秒数应在 0~3600 之间")
-            return
+            return None
         interval_value = self.t_interval.get().strip() or "5"
         if interval_value not in TRAIN_INTERVAL_CHOICES:
             messagebox.showerror("条件错误", "监控间隔请选择列表中的值")
-            return
-        interval = int(interval_value)
-        sale_burst = bool(self.t_sale_burst.get())
+            return None
+        return {
+            "date": date_s,
+            "from": from_s,
+            "to": to_s,
+            "seats": seats,
+            "ticket_type": ticket_type,
+            "presale_wait": presale_wait,
+            "auto_book": auto_book,
+            "sale_time": sale_time,
+            "sale_advance": sale_advance,
+            "interval": int(interval_value),
+            "sale_burst": bool(self.t_sale_burst.get()),
+            "train_kind": self.t_train_kind.get(),
+            "trains": th.split_csv(self.t_trains.get()),
+            "depart_after": self.t_after.get().strip(),
+            "depart_before": self.t_before.get().strip(),
+        }
+
+    def add_train_task(
+        self,
+        dates: list[str] | None = None,
+        auto_book_override: bool | None = None,
+        presale_wait_override: bool | None = None,
+        start_monitor_after: bool = False,
+        smart: bool = False,
+        form_settings: dict | None = None,
+        sale_time_override: str | None = None,
+    ) -> list[str]:
+        """加入单个监控任务；dates 不为空时可一次加入多个备选日期（智能抢票）。"""
+        base = dict(form_settings) if form_settings is not None else self._train_form_settings()
+        if base is None:
+            return []
+        if sale_time_override is not None:
+            base["sale_time"] = sale_time_override
+        date_list = list(dict.fromkeys(dates or [base["date"]]))
+        for date_s in date_list:
+            if not self._valid_date(date_s):
+                messagebox.showerror("日期错误", f"备选日期格式应为 YYYY-MM-DD: {date_s}")
+                return []
+        auto_book = base["auto_book"] if auto_book_override is None else bool(auto_book_override)
+        presale_wait = (
+            base["presale_wait"] if presale_wait_override is None
+            else bool(presale_wait_override)
+        )
+        ticket_type = base["ticket_type"]
+        seats = base["seats"]
+        sale_time = base["sale_time"]
+        train_kind = base["train_kind"]
         suffix = f" {ticket_type}" if ticket_type != "成人票" else ""
         if presale_wait:
             suffix += " 预售"
@@ -1828,37 +1878,56 @@ class TicketHunterApp(tk.Tk):
             suffix += f" 开售{sale_time}"
         if auto_book:
             suffix += " 自动下单"
-        train_kind = self.t_train_kind.get()
         if train_kind != "全部":
             suffix += f" {train_kind}"
-        task = {
-            "type": "train",
-            "name": f"{from_s}→{to_s} {date_s} {'/'.join(seats)}{suffix}",
-            "date": date_s,
-            "from": from_s,
-            "to": to_s,
-            "seats": seats,
-            "ticket_type": ticket_type,
-            "train_kind": self.t_train_kind.get(),
-            "presale_wait": presale_wait,
-            "sale_time": sale_time,
-            "sale_advance": sale_advance,
-            "auto_book": auto_book,
-            "trains": th.split_csv(self.t_trains.get()),
-            "depart_after": self.t_after.get().strip(),
-            "depart_before": self.t_before.get().strip(),
-            "allow_waitlist": True,
-            "min_count": 1,
-            "enabled": True,
-            "interval": interval,
-            "sale_burst": sale_burst,
-            "auto_open": False,
-        }
-        self.config_data.setdefault("tasks", []).append(task)
+        if smart:
+            suffix += " 智能"
+        tasks = self.config_data.setdefault("tasks", [])
+        existing_names = {str(task.get("name", "")) for task in tasks}
+        added: list[str] = []
+        for date_s in date_list:
+            name = f"{base['from']}→{base['to']} {date_s} {'/'.join(seats)}{suffix}"
+            if name in existing_names:
+                continue
+            task = {
+                "type": "train",
+                "name": name,
+                "date": date_s,
+                "from": base["from"],
+                "to": base["to"],
+                "seats": seats,
+                "ticket_type": ticket_type,
+                "train_kind": train_kind,
+                "presale_wait": presale_wait,
+                "sale_time": sale_time,
+                "sale_advance": base["sale_advance"],
+                "auto_book": auto_book,
+                "trains": base["trains"],
+                "depart_after": base["depart_after"],
+                "depart_before": base["depart_before"],
+                "allow_waitlist": True,
+                "min_count": 1,
+                "enabled": True,
+                "interval": base["interval"],
+                "sale_burst": base["sale_burst"],
+                "auto_open": False,
+            }
+            tasks.append(task)
+            existing_names.add(name)
+            added.append(name)
+        if not added:
+            messagebox.showinfo("提示", "这些监控任务已经存在，未重复添加。", parent=self)
+            return []
         self.save_config()
         self.refresh_tasks()
         self.notebook.select(self.monitor_tab)
-        self.append_log(f"已加入监控: {task['name']}")
+        if len(added) > 1:
+            self.append_log(f"已加入 {len(added)} 个智能备选监控任务（按顺序优先）")
+        else:
+            self.append_log(f"已加入监控: {added[0]}")
+        if start_monitor_after:
+            self._activate_monitor_for_new_tasks()
+            return added
         monitor_running = bool(self.monitor_thread and self.monitor_thread.is_alive())
         if monitor_running:
             self.append_log("提示：监控正在运行，新任务需停止并重新开始监控后才会被检查。")
@@ -1874,7 +1943,185 @@ class TicketHunterApp(tk.Tk):
                 kind="warning", duration=3600,
             )
         else:
-            self.show_toast("已加入监控", task["name"], kind="info", duration=2400)
+            self.show_toast(
+                "已加入监控",
+                f"{len(added)} 个任务" if len(added) > 1 else added[0],
+                kind="info", duration=2400,
+            )
+        return added
+
+    def _ask_smart_ticket_options(self, settings: dict, ready_reason: str) -> tuple[str, str]:
+        """返回 (monitor/book/cancel, 日期模式)。"""
+        dialog = tk.Toplevel(self)
+        dialog.title("智能抢票（多日期备选）")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG)
+        main = ttk.Frame(dialog, padding=14)
+        main.pack(fill="both", expand=True)
+        trains_text = "/".join(settings["trains"]) if settings["trains"] else "全部"
+        text = (
+            "按当前查询条件创建多个备选任务，自动查询并优先处理靠前日期：\n\n"
+            f"区段：{settings['from']} → {settings['to']}\n"
+            f"当前日期：{settings['date']}\n"
+            f"车次：{trains_text}；席别：{'/'.join(settings['seats'])}；"
+            f"票种：{settings['ticket_type']}\n\n"
+            "多个日期/车次/席别都有票时，程序按任务顺序选择第一个可购票方案。"
+            "自动下单成功后，默认跳过其它智能备选任务，避免重复订单。\n"
+            "未开售日期会开启预售等待；请确认「开售时间」已填对，否则会按开售日 00:00 处理。\n"
+            "加入后会自动开始监控（若已在监控会询问是否重启）。"
+        )
+        if ready_reason:
+            text += f"\n\n自动下单当前不可用：{ready_reason}"
+        ttk.Label(main, text=text, wraplength=560, justify="left").pack(anchor="w")
+        mode_var = tk.StringVar(value="after2")
+        mode_box = ttk.LabelFrame(main, text="备选日期", padding=8)
+        mode_box.pack(fill="x", pady=(10, 0))
+        for value, label in (
+            ("base", "仅当前日期"),
+            ("after2", "当前日期 + 后 2 天"),
+            ("around1", "当前日期前后 1 天"),
+            ("around3", "当前日期前后 3 天"),
+        ):
+            ttk.Radiobutton(
+                mode_box, text=label, value=value, variable=mode_var,
+            ).pack(side="left", padx=(0, 14))
+        action_var = tk.StringVar(value="cancel")
+
+        def pick(value: str) -> None:
+            action_var.set(value)
+            try:
+                dialog.grab_release()
+            except Exception:
+                pass
+            dialog.destroy()
+
+        buttons = ttk.Frame(main)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(
+            buttons, text="仅监控并开始", command=lambda: pick("monitor"),
+        ).pack(side="left")
+        ttk.Button(
+            buttons, text="自动下单并开始", style="Accent.TButton",
+            command=lambda: pick("book"),
+        ).pack(side="left", padx=8)
+        ttk.Button(buttons, text="取消", command=lambda: pick("cancel")).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        dialog.update_idletasks()
+        dialog_w = max(640, dialog.winfo_reqwidth())
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog_w) // 2)
+        y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_reqheight()) // 2)
+        dialog.geometry(f"+{x}+{y}")
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return action_var.get(), mode_var.get()
+
+    def make_smart_ticket(self) -> None:
+        """同程式多备选：多日期 + 多车次/席别 + 自动下单 + 预售等待。"""
+        if self.smart_thread and self.smart_thread.is_alive():
+            messagebox.showinfo("提示", "正在识别车站起售时间，请稍候。", parent=self)
+            return
+        settings = self._train_form_settings()
+        if settings is None:
+            return
+        try:
+            base_day = datetime.strptime(settings["date"], "%Y-%m-%d").date()
+        except ValueError:
+            return
+        if base_day < date_cls.today():
+            messagebox.showerror("日期错误", "智能抢票的当前日期不能早于今天。", parent=self)
+            return
+        reason = self._auto_book_ready_reason()
+        action, mode = self._ask_smart_ticket_options(settings, reason)
+        if action == "cancel":
+            return
+        auto_book = action == "book"
+        if auto_book and reason:
+            messagebox.showwarning("自动下单条件未满足", reason, parent=self)
+            try:
+                self.notebook.select(self.book_tab)
+            except Exception:
+                pass
+            return
+        dates = th.smart_train_dates(settings["date"], mode, date_cls.today())
+        if not dates:
+            messagebox.showwarning("日期错误", "没有可用的备选日期。", parent=self)
+            return
+        if self.smart_thread and self.smart_thread.is_alive():
+            messagebox.showinfo("提示", "正在识别车站起售时间，请稍候。", parent=self)
+            return
+        needs_infer = not settings["sale_time"] and any(
+            not th.train_presale_info(item).get("on_sale") for item in dates
+        )
+        if not needs_infer:
+            self._finish_smart_ticket_add(settings, dates, auto_book, "")
+            return
+        self.t_status.set("正在自动识别车站起售时间…")
+        self.append_log("[智能抢票] 正在识别 12306 车站起售时间…")
+
+        def worker() -> None:
+            hhmm = ""
+            try:
+                hhmm = self._infer_train_sale_hhmm(settings)
+            except Exception as exc:
+                th.LOG.warning("智能抢票识别起售时间失败: %s", exc)
+            self.post(self._finish_smart_ticket_add, settings, dates, auto_book, hhmm)
+
+        self.smart_thread = threading.Thread(target=worker, daemon=True)
+        self.smart_thread.start()
+
+    def _infer_train_sale_hhmm(self, settings: dict) -> str:
+        """用同一区间当前可售日期的 sale_time 推测车站每日起售时间。"""
+        client = th.Train12306(stations_file=str(STATIONS_FILE))
+        from_code = client.station_code(settings["from"])
+        to_code = client.station_code(settings["to"])
+        purpose = th.TICKET_PURPOSE_CODES.get(settings["ticket_type"], "ADULT")
+        for offset in (1, 2, 0):
+            proxy_date = (date_cls.today() + timedelta(days=offset)).strftime("%Y-%m-%d")
+            try:
+                trains = client.query(proxy_date, from_code, to_code, purpose_codes=purpose)
+            except Exception:
+                continue
+            hhmm = th.infer_station_sale_hhmm(trains)
+            if hhmm:
+                return hhmm
+        return ""
+
+    def _finish_smart_ticket_add(
+        self, settings: dict, dates: list[str], auto_book: bool, inferred_hhmm: str,
+    ) -> None:
+        self.smart_thread = None
+        self.t_status.set("")
+        sale_time = settings["sale_time"]
+        if not sale_time and inferred_hhmm:
+            sale_time = inferred_hhmm
+            settings["sale_time"] = sale_time
+            self.t_sale_time.set(sale_time)
+            self.append_log(f"[智能抢票] 自动识别车站起售时间：{sale_time}")
+        elif not sale_time and inferred_hhmm == "":
+            future_presale = any(
+                not th.train_presale_info(item).get("on_sale") for item in dates
+            )
+            if future_presale:
+                self.append_log(
+                    "[智能抢票] 未能自动识别车站起售时间；"
+                    "未开售日期将按 00:00 等待，请留意实际起售时间。"
+                )
+        added = self.add_train_task(
+            dates=dates,
+            auto_book_override=auto_book,
+            presale_wait_override=True,
+            start_monitor_after=True,
+            smart=True,
+            form_settings=settings,
+            sale_time_override=sale_time or "",
+        )
+        if added:
+            self.append_log(
+                f"[智能抢票] 已创建 {len(added)} 个备选日期任务"
+                f"（{'命中自动下单' if auto_book else '仅监控'}）："
+                + "、".join(dates)
+            )
 
     def fill_book_tab(self) -> None:
         selection = self.train_tree.selection()
@@ -3139,7 +3386,7 @@ class TicketHunterApp(tk.Tk):
         except Exception as exc:
             self.append_log(f"打开购票页失败: {exc}")
 
-    def _route_auto_book_ready(self) -> str:
+    def _auto_book_ready_reason(self) -> str:
         if not self.book_logged_in:
             return "请先到「下单」页扫码登录 12306，或导入 Cookie 文件。"
         if self._manual_passenger_mode():
@@ -3217,6 +3464,29 @@ class TicketHunterApp(tk.Tk):
         self.wait_window(dialog)
         return choice.get()
 
+    def _activate_monitor_for_new_tasks(self) -> None:
+        """新任务加入后自动开始/重启监控，避免用户还要手动点开始。"""
+        if self._closing:
+            return
+        try:
+            self.notebook.select(self.monitor_tab)
+        except Exception:
+            pass
+        if self.monitor_thread and self.monitor_thread.is_alive():
+            if messagebox.askyesno(
+                "监控运行中",
+                "新任务已加入，但当前监控仍使用旧任务列表。\n\n"
+                "是否立即停止当前监控并重新开始，让新任务生效？",
+                parent=self,
+            ):
+                self.append_log("新任务已加入，正在重启监控以启用新任务")
+                self.stop_monitor()
+                self.after(300, self._restart_monitor_after_stop)
+            else:
+                self.append_log("新任务已加入；请稍后手动停止并重新开始监控")
+        else:
+            self.start_monitor()
+
     def _restart_monitor_after_stop(self) -> None:
         if self._closing:
             return
@@ -3253,7 +3523,7 @@ class TicketHunterApp(tk.Tk):
             )
             return
         flight_count = sum(1 for leg in legs if leg.get("leg_type") == "flight")
-        reason = self._route_auto_book_ready()
+        reason = self._auto_book_ready_reason()
         action = self._ask_route_monitor_action(train_legs, flight_count, reason)
         if action == "cancel":
             return
@@ -3340,20 +3610,7 @@ class TicketHunterApp(tk.Tk):
             self.notebook.select(self.monitor_tab)
         except Exception:
             pass
-        if self.monitor_thread and self.monitor_thread.is_alive():
-            if messagebox.askyesno(
-                "监控运行中",
-                "新任务已加入，但当前监控仍使用旧任务列表。\n\n"
-                "是否立即停止当前监控并重新开始，让新任务生效？",
-                parent=self,
-            ):
-                self.append_log("[路线联动] 正在重启监控以启用新任务")
-                self.stop_monitor()
-                self.after(300, self._restart_monitor_after_stop)
-            else:
-                self.append_log("[路线联动] 新任务已加入；请稍后手动停止并重新开始监控")
-        else:
-            self.start_monitor()
+        self._activate_monitor_for_new_tasks()
 
     def _route_failed(self, message: str) -> None:
         self.r_status.set("搜索失败")

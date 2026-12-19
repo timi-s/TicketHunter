@@ -351,6 +351,31 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(fake.checks, 3)
             self.assertTrue(os.path.exists(qr_path))
 
+    def test_waitlist_status_detection(self):
+        self.assertTrue(th.is_waitlist_status("候补"))
+        self.assertTrue(th.is_waitlist_status("可候补"))
+        self.assertFalse(th.is_waitlist_status("有"))
+        self.assertFalse(th.is_waitlist_status("12"))
+        self.assertFalse(th.is_waitlist_status(""))
+
+    def test_smart_train_dates(self):
+        from datetime import date as _date
+        base = "2026-12-20"
+        today = _date(2026, 12, 19)
+        self.assertEqual(
+            th.smart_train_dates(base, "after2", today),
+            ["2026-12-20", "2026-12-21", "2026-12-22"],
+        )
+        self.assertEqual(
+            th.smart_train_dates(base, "around1", today),
+            ["2026-12-20", "2026-12-21", "2026-12-19"],
+        )
+        # 过去日期被排除
+        self.assertEqual(
+            th.smart_train_dates("2026-12-19", "around1", today),
+            ["2026-12-19", "2026-12-20"],
+        )
+
     def test_infer_station_sale_time(self):
         class FakeTrain:
             def __init__(self, sale_time):
@@ -362,10 +387,16 @@ class CoreTests(unittest.TestCase):
             FakeTrain("202612111600"),
             FakeTrain(""),
         ]
-        self.assertEqual(th.infer_station_sale_hhmm(trains), "1545")
+        self.assertEqual(th.infer_station_sale_hhmm(trains), "15:45")
         self.assertEqual(th.infer_station_sale_hhmm([FakeTrain("bad")]), "")
-        self.assertEqual(th.sale_time_hhmm("202612241545"), "1545")
+        self.assertEqual(th.sale_time_hhmm("202612241545"), "15:45")
         self.assertEqual(th.sale_time_hhmm("bad"), "")
+        self.assertEqual(
+            th.train_presale_info("2027-01-07", now=datetime(2026, 12, 19, 20, 0),
+                                   sale_time="1545")["sale_datetime"],
+            th.train_presale_info("2027-01-07", now=datetime(2026, 12, 19, 20, 0),
+                                   sale_time="15:45")["sale_datetime"],
+        )
 
     def test_route_train_presale_blockers(self):
         blockers = th.route_train_presale_blockers(
