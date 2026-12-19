@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -96,6 +97,39 @@ def main() -> int:
             cache, out_dir / "_selenium_cache", dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("profiles", "tmp"),
         )
+        # Selenium Manager 缓存可能保留多个驱动版本；只带当前版本，避免发行包翻倍。
+        cache_out = out_dir / "_selenium_cache"
+        metadata_path = cache_out / "se-metadata.json"
+        current_driver = ""
+        metadata: dict = {}
+        if metadata_path.exists():
+            try:
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                drivers = metadata.get("drivers") or []
+                if drivers and isinstance(drivers[0], dict):
+                    current_driver = str(drivers[0].get("driver_version") or "")
+            except Exception:
+                metadata = {}
+        driver_root = cache_out / "msedgedriver" / "win64"
+        if current_driver and driver_root.is_dir():
+            for version_dir in driver_root.iterdir():
+                if version_dir.is_dir() and version_dir.name != current_driver:
+                    shutil.rmtree(version_dir, ignore_errors=True)
+            assets = metadata.get("cached_assets")
+            if isinstance(assets, list):
+                metadata["cached_assets"] = [
+                    item for item in assets
+                    if isinstance(item, dict)
+                    and str(item.get("asset_name") or "") == "msedgedriver"
+                    and str(item.get("asset_version") or "") == current_driver
+                ]
+                try:
+                    metadata_path.write_text(
+                        json.dumps(metadata, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
     for filename in ("README.md", "config.example.json", "LICENSE"):
         src = ROOT / filename
         if src.exists():

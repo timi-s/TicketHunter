@@ -364,7 +364,7 @@ python build_exe.py
 - GitHub Actions：
   - `.github/workflows/tests.yml`：每次 push / PR 运行单元测试（Windows，Python 3.11 / 3.13）。
   - `.github/workflows/build-windows.yml`：手动触发或推送 `v*` 标签时构建 Windows 便携版目录并上传 artifact。
-- 打包默认使用 **便携版目录（one-dir）**：产物在 `dist/TicketHunter/TicketHunter.exe`，依赖在 `dist/TicketHunter/_internal/`；会复制 `_selenium_cache` 中的驱动和元数据，但排除 `profiles/`、`tmp/` 等运行缓存；同时复制 `README.md`、`config.example.json`、`LICENSE` 到 `dist/TicketHunter/`。请保持整个 `TicketHunter` 文件夹完整，不要只复制 exe。构建完成后会移除 `_internal` 下第三方库的 `.py`/`.pyi` 源文件（运行时使用打包字节码），项目自身源码也不会放进安装包；如果包内仍发现 `.py`/`.pyi`，构建会直接失败。需要验证第三方库可用性时可运行 `TicketHunter.exe --selftest`，并用环境变量 `TICKETHUNTER_SELFTEST_OUT` 指定输出标记文件。
+- 打包默认使用 **便携版目录（one-dir）**：产物在 `dist/TicketHunter/TicketHunter.exe`，依赖在 `dist/TicketHunter/_internal/`；会复制 `_selenium_cache` 中的当前版本 Edge 驱动和元数据，但排除旧版本驱动、`profiles/`、`tmp/` 等运行缓存；同时复制 `README.md`、`config.example.json`、`LICENSE` 到 `dist/TicketHunter/`。请保持整个 `TicketHunter` 文件夹完整，不要只复制 exe。构建完成后会移除 `_internal` 下第三方库的 `.py`/`.pyi` 源文件（运行时使用打包字节码），项目自身源码也不会放进安装包；如果包内仍发现 `.py`/`.pyi`，构建会直接失败。需要验证第三方库可用性时可运行 `TicketHunter.exe --selftest`，并用环境变量 `TICKETHUNTER_SELFTEST_OUT` 指定输出标记文件。
 - 使用 one-dir 是为了避免部分环境（沙箱、受限临时目录）在单文件解包时报 `Could not create temporary directory`；确实需要单文件时，把 `build_exe.py` 里的 `ONEDIR=False` 并重新构建。
 - 配置、状态、二维码保存在 **EXE 同目录**，请放在有写入权限的文件夹；首次使用航班查询时如果没有匹配的浏览器驱动，Selenium Manager 可能会自动下载。
 - EXE 未进行代码签名，首次运行 Windows SmartScreen 可能提示「Windows 已保护你的电脑」，需要选择「更多信息 → 仍要运行」；这是正常提示，本项目没有绕过 SmartScreen。
