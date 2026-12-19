@@ -1647,6 +1647,86 @@ class TicketHunterApp(tk.Tk):
         seats = [name for name in TRAIN_SEATS if self.t_seats[name].get()]
         return seats or ["二等座"]
 
+    def _ask_train_presale_action(self, message: str) -> str:
+        """查询遇到未开售日期时，让用户直接选择等待/智能抢票，避免发无效查询。"""
+        dialog = tk.Toplevel(self)
+        dialog.title("火车票尚未开售")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG)
+        main = ttk.Frame(dialog, padding=14)
+        main.pack(fill="both", expand=True)
+        ttk.Label(
+            main,
+            text=message
+            + "\n\n现在向 12306 查询只会得到未开售的错误页。"
+            "可以先加入监控，开售后自动查询/下单；或者用智能抢票一次设置多个备选日期。",
+            wraplength=520, justify="left",
+        ).pack(anchor="w")
+        choice = tk.StringVar(value="cancel")
+
+        def pick(value: str) -> None:
+            choice.set(value)
+            try:
+                dialog.grab_release()
+            except Exception:
+                pass
+            dialog.destroy()
+
+        buttons = ttk.Frame(main)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(
+            buttons, text="加入监控并等待", style="Accent.TButton",
+            command=lambda: pick("monitor"),
+        ).pack(side="left")
+        ttk.Button(
+            buttons, text="智能抢票（多日期）", command=lambda: pick("smart"),
+        ).pack(side="left", padx=8)
+        ttk.Button(buttons, text="取消", command=lambda: pick("cancel")).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        dialog.update_idletasks()
+        dialog_w = max(600, dialog.winfo_reqwidth())
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog_w) // 2)
+        y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_reqheight()) // 2)
+        dialog.geometry(f"+{x}+{y}")
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return choice.get()
+
+    def _train_query_presale_guard(self, date_s: str, from_s: str, to_s: str) -> bool:
+        sale_time = self.t_sale_time.get().strip()
+        if sale_time and not self._valid_time(sale_time):
+            messagebox.showerror("时间错误", "开售时间格式应为 HH:MM，或留空表示 00:00", parent=self)
+            return False
+        try:
+            sale_advance = int(self.t_sale_advance.get().strip() or 0)
+        except ValueError:
+            messagebox.showerror("条件错误", "提前秒数需要是整数", parent=self)
+            return False
+        try:
+            info = th.train_presale_info(
+                date_s, sale_time=sale_time, advance_seconds=sale_advance
+            )
+        except Exception:
+            return True
+        if info.get("on_sale"):
+            return True
+        sale_dt = info.get("sale_datetime")
+        sale_text = sale_dt.strftime("%Y-%m-%d %H:%M") if sale_dt else str(info.get("sale_date") or date_s)
+        action = self._ask_train_presale_action(
+            f"{date_s} {from_s}→{to_s} 尚未开售，预计 {sale_text} 开售"
+            "（具体以 12306 车站起售时间为准）。"
+        )
+        if action == "monitor":
+            if not self.t_presale.get():
+                self.t_presale.set(True)
+            self.add_train_task(start_monitor_after=True)
+        elif action == "smart":
+            self.make_smart_ticket()
+        else:
+            self.t_status.set("尚未开售，未查询")
+        return False
+
     def query_trains(self) -> None:
         if self.train_query_thread and self.train_query_thread.is_alive():
             return
@@ -1654,11 +1734,11 @@ class TicketHunterApp(tk.Tk):
         if not self._valid_date(date_s):
             messagebox.showerror("日期错误", "日期格式应为 YYYY-MM-DD，例如 2026-01-20")
             return
-        if not self._check_train_date(date_s):
-            return
         from_s, to_s = self.t_from.get().strip(), self.t_to.get().strip()
         if not from_s or not to_s:
             messagebox.showerror("条件错误", "请填写出发站和到达站")
+            return
+        if not self._train_query_presale_guard(date_s, from_s, to_s):
             return
         seats = self._selected_train_seats()
         ticket_type = self.t_ticket_type.get()
