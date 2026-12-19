@@ -1121,47 +1121,129 @@ class Train12306:
 
     def login_by_qr(self, qr_path: str | Path = "12306_qr.png", timeout: int = 180) -> None:
         """用 12306 App 扫码登录；二维码会保存为图片并等待扫码。"""
-        r = self.s.post(BASE_12306 + "/passport/web/create-qr64", data={"appid": "otn"}, timeout=self.timeout)
-        j = r.json()
-        if str(j.get("result_code")) not in ("0",):
-            raise RuntimeError(f"获取登录二维码失败: {j}")
-        uuid = j["uuid"]
-        Path(qr_path).write_bytes(base64.b64decode(j["image"]))
-        print(f"[12306] 请用 12306 App 扫码登录；二维码已保存到: {Path(qr_path).resolve()}", flush=True)
+        login_page = BASE_12306 + "/otn/resources/login.html"
+        qr_headers = {"Referer": login_page}
+        try:
+            self.s.get(login_page, timeout=self.timeout)
+        except requests.RequestException:
+            pass
+
+        def create_qr() -> tuple[str, bytes]:
+            last_error = ""
+            for attempt in range(3):
+                try:
+                    r = self.s.post(
+                        BASE_12306 + "/passport/web/create-qr64",
+                        data={"appid": "otn"},
+                        headers=qr_headers,
+                        timeout=self.timeout,
+                    )
+                    j = self._response_json(r, "获取登录二维码")
+                    if str(j.get("result_code")) == "0":
+                        uuid = str(j.get("uuid") or "")
+                        image = str(j.get("image") or "")
+                        if uuid and image:
+                            try:
+                                return uuid, base64.b64decode(image)
+                            except Exception as exc:
+                                last_error = f"二维码图片解码失败: {exc}"
+                        else:
+                            last_error = "返回缺少 uuid/image"
+                    else:
+                        last_error = str(j.get("result_message") or j.get("msg") or j)
+                except (requests.RequestException, RuntimeError) as exc:
+                    last_error = str(exc)
+                if attempt < 2:
+                    time.sleep(2)
+            raise RuntimeError(f"获取登录二维码失败（已重试 3 次）: {last_error}")
+
+        def write_qr(uuid: str, image: bytes) -> None:
+            Path(qr_path).write_bytes(image)
+            print(
+                f"[12306] 请用 12306 App 扫码登录；二维码已保存到: {Path(qr_path).resolve()}",
+                flush=True,
+            )
+
+        uuid, image = create_qr()
+        write_qr(uuid, image)
         deadline = time.time() + timeout
+        scanned_notified = False
         while time.time() < deadline:
             try:
                 r = self.s.get(
                     BASE_12306 + "/passport/web/checkqr",
                     params={"uuid": uuid, "appid": "otn"},
+                    headers=qr_headers,
                     timeout=self.timeout,
                 )
-                j = r.json()
-            except requests.RequestException:
+                j = self._response_json(r, "检查二维码")
+            except (requests.RequestException, RuntimeError):
                 time.sleep(2)
                 continue
             code = str(j.get("result_code"))
             if code == "2":
                 break
             if code == "3":
-                raise RuntimeError("二维码已过期，请重新运行并扫码")
+                try:
+                    uuid, image = create_qr()
+                except RuntimeError as exc:
+                    raise RuntimeError(f"二维码已过期，自动刷新失败: {exc}") from exc
+                write_qr(uuid, image)
+                print("[12306] 二维码已自动刷新，请重新扫码", flush=True)
+                scanned_notified = False
+                continue
+            if code == "1" and not scanned_notified:
+                scanned_notified = True
+                print("[12306] 已扫码，请在 12306 App 中确认登录", flush=True)
             time.sleep(2)
         else:
             raise TimeoutError("等待扫码登录超时")
-        r = self.s.post(BASE_12306 + "/passport/web/uamtk", data={"appid": "otn"}, timeout=self.timeout)
-        j = r.json()
-        newapptk = j.get("newapptk")
-        if not newapptk:
-            raise RuntimeError(f"扫码成功但换取登录凭证失败: {j}")
-        r = self.s.post(BASE_12306 + "/otn/uamauthclient", data={"tk": newapptk}, timeout=self.timeout)
-        LOG.info("uamauthclient: %s", r.text[:200])
+
+        last_error = ""
+        newapptk = ""
+        for attempt in range(3):
+            try:
+                r = self.s.post(
+                    BASE_12306 + "/passport/web/uamtk",
+                    data={"appid": "otn"},
+                    headers=qr_headers,
+                    timeout=self.timeout,
+                )
+                j = self._response_json(r, "换取登录凭证")
+                newapptk = str(j.get("newapptk") or j.get("apptk") or "")
+                if newapptk:
+                    break
+                last_error = str(j.get("result_message") or j.get("msg") or "未返回 newapptk")
+            except (requests.RequestException, RuntimeError) as exc:
+                last_error = str(exc)
+            if attempt < 2:
+                time.sleep(2)
+        else:
+            raise RuntimeError(f"扫码成功但换取登录凭证失败（已重试 3 次）: {last_error}")
+        try:
+            r = self.s.post(
+                BASE_12306 + "/otn/uamauthclient",
+                data={"tk": newapptk},
+                headers=qr_headers,
+                timeout=self.timeout,
+            )
+            LOG.info("uamauthclient: %s", r.text[:200])
+        except requests.RequestException:
+            pass
         try:
             self.s.get(BASE_12306 + "/otn/index/initMy12306", timeout=self.timeout)
         except requests.RequestException:
             pass
-        self.logged_in = self.is_logged_in()
+        self.logged_in = False
+        for _ in range(3):
+            if self.is_logged_in():
+                self.logged_in = True
+                break
+            time.sleep(0.5)
         if not self.logged_in:
-            LOG.warning("扫码流程结束，但 checkUser 未确认登录态；如后续下单失败请改用 cookie 方式")
+            raise RuntimeError(
+                "扫码完成但登录态未确认；请重新扫码，或改用「导入 Cookie 文件」方式登录"
+            )
 
     # -- 订单 ------------------------------------------------------------
     def get_passenger_list(self, timeout: float | None = None) -> list[dict]:
@@ -1209,6 +1291,21 @@ class Train12306:
             msg = j.get("messages") or (data.get("exMsg") if isinstance(data, dict) else "") or j
             raise RuntimeError(f"获取常用联系人失败: {msg}")
         return passengers
+
+    def _response_json(self, response: requests.Response, action: str) -> dict:
+        """把 12306 非 JSON/空响应转成用户能理解的错误，避免暴露 JSONDecodeError。"""
+        try:
+            data = response.json()
+        except ValueError as exc:
+            ctype = response.headers.get("content-type") or "未知类型"
+            hint = "可能触发了 12306 风控或接口临时波动"
+            raise RuntimeError(
+                f"{action}失败：12306 返回了非 JSON 内容（HTTP {response.status_code}，{ctype}，{hint}）。"
+                "请稍后重试、切换网络，或在浏览器完成验证后导入 Cookie 文件。"
+            ) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(f"{action}失败：12306 返回格式异常")
+        return data
 
     def _post_json(self, path: str, data: dict, referer: str | None = None) -> dict:
         headers = {"Referer": referer or BASE_12306 + "/otn/leftTicket/init?linktypeid=dc"}

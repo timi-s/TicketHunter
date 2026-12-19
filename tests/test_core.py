@@ -1,8 +1,11 @@
+import base64
+import os
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -270,6 +273,83 @@ class CoreTests(unittest.TestCase):
             )],
             ["G1"],
         )
+
+    def test_non_json_login_response_gets_friendly_error(self):
+        class FakeResponse:
+            status_code = 200
+            headers = {"content-type": "text/html; charset=utf-8"}
+
+            def json(self):
+                raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+        client = th.Train12306()
+        with self.assertRaises(RuntimeError) as ctx:
+            client._response_json(FakeResponse(), "获取登录二维码")
+        message = str(ctx.exception)
+        self.assertIn("非 JSON", message)
+        self.assertNotIn("Expecting value", message)
+
+    def test_qr_login_retries_html_and_auto_refreshes(self):
+        class Resp:
+            status_code = 200
+            headers = {"content-type": "application/json"}
+
+            def __init__(self, data=None, text=""):
+                self._data = data
+                self.text = text
+
+            def json(self):
+                if self._data is None:
+                    raise ValueError("Expecting value: line 1 column 1 (char 0)")
+                return self._data
+
+        class FakeSession:
+            def __init__(self):
+                self.qr_created = 0
+                self.checks = 0
+
+            def get(self, url, **kwargs):
+                if url.endswith("/otn/resources/login.html"):
+                    return Resp(text="<html>")
+                if url.endswith("/passport/web/checkqr"):
+                    self.checks += 1
+                    if self.checks == 1:
+                        return Resp(text="<html>")  # 模拟风控返回网页
+                    if self.checks == 2:
+                        return Resp({"result_code": "3"})  # 二维码过期
+                    return Resp({"result_code": "2"})  # 已确认
+                if url.endswith("/otn/index/initMy12306"):
+                    return Resp(text="ok")
+                if url.endswith("/otn/login/checkUser"):
+                    return Resp({"data": {"flag": True}})
+                return Resp(text="")
+
+            def post(self, url, **kwargs):
+                if url.endswith("/passport/web/create-qr64"):
+                    self.qr_created += 1
+                    image = base64.b64encode(f"qr{self.qr_created}".encode()).decode()
+                    return Resp({
+                        "result_code": "0", "uuid": f"u{self.qr_created}", "image": image,
+                    })
+                if url.endswith("/passport/web/uamtk"):
+                    return Resp({"newapptk": "tk"})
+                if url.endswith("/otn/uamauthclient"):
+                    return Resp(text="ok")
+                if url.endswith("/otn/login/checkUser"):
+                    return Resp({"data": {"flag": True}})
+                return Resp(text="")
+
+        client = th.Train12306()
+        fake = FakeSession()
+        client.s = fake
+        with tempfile.TemporaryDirectory() as td:
+            qr_path = os.path.join(td, "qr.png")
+            with mock.patch("tickethunter.time.sleep", lambda *a, **k: None):
+                client.login_by_qr(qr_path=qr_path, timeout=5)
+            self.assertTrue(client.logged_in)
+            self.assertEqual(fake.qr_created, 2)  # 首次 + 过期自动刷新
+            self.assertEqual(fake.checks, 3)
+            self.assertTrue(os.path.exists(qr_path))
 
     def test_infer_station_sale_time(self):
         class FakeTrain:
