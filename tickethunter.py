@@ -399,6 +399,29 @@ def train_presale_plan(
     return result
 
 
+def route_train_presale_blockers(
+    leg_types: list[str], dates: list[str], now: datetime | None = None,
+) -> list[dict]:
+    """返回多段路线中尚未开售的火车段，供路线搜索提前给出明确提示。"""
+    blockers: list[dict] = []
+    for idx, (leg_type, date_s) in enumerate(zip(leg_types, dates), start=1):
+        if leg_type != "train":
+            continue
+        try:
+            info = train_presale_info(str(date_s), now=now)
+        except Exception:
+            continue
+        if not info.get("on_sale"):
+            sale_dt = info.get("sale_datetime")
+            blockers.append({
+                "leg": idx,
+                "date": str(date_s),
+                "sale_date": sale_dt.strftime("%Y-%m-%d") if sale_dt else "",
+                "sale_datetime": sale_dt,
+            })
+    return blockers
+
+
 def presale_wait_delay(remaining_seconds: float) -> float:
     """等待开售时的下一次唤醒延迟：确保能命中开售前 3 分钟、1 分钟两个维护点。"""
     remaining = max(0.0, float(remaining_seconds or 0.0))

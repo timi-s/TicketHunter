@@ -271,6 +271,20 @@ class CoreTests(unittest.TestCase):
             ["G1"],
         )
 
+    def test_route_train_presale_blockers(self):
+        blockers = th.route_train_presale_blockers(
+            ["flight", "train"], ["2026-12-20", "2027-01-07"],
+            now=datetime(2026, 12, 19, 20, 0, 0),
+        )
+        self.assertEqual(len(blockers), 1)
+        self.assertEqual(blockers[0]["leg"], 2)
+        self.assertEqual(blockers[0]["date"], "2027-01-07")
+        self.assertEqual(blockers[0]["sale_date"], "2026-12-24")
+        # A date within the 15-day presale window is not blocked.
+        self.assertFalse(th.route_train_presale_blockers(
+            ["train"], ["2026-12-25"], now=datetime(2026, 12, 19, 20, 0, 0),
+        ))
+
     def test_dynamic_clock_from_response_headers(self):
         from datetime import timezone
         from email.utils import format_datetime

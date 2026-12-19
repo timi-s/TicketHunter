@@ -2492,6 +2492,24 @@ class TicketHunterApp(tk.Tk):
             if dates[idx] < dates[idx - 1]:
                 messagebox.showerror("日期错误", f"第 {idx + 1} 程日期不能早于前一程", parent=self)
                 return
+        blockers = th.route_train_presale_blockers(leg_types, dates)
+        if blockers:
+            lines = []
+            for blocker in blockers:
+                sale_text = blocker.get("sale_date") or "待定"
+                lines.append(
+                    f"第 {blocker['leg']} 程火车（{blocker['date']}）预计 {sale_text} 开售"
+                )
+            self.r_status.set("火车段尚未开售")
+            messagebox.showinfo(
+                "火车段尚未开售",
+                "多段路线的火车段必须已开售才能查询：\n\n"
+                + "\n".join(lines)
+                + "\n\n请调整火车段日期，或改用「火车/高铁」页的预售监控等待开售。\n"
+                "（具体车站起售时间以 12306 为准）",
+                parent=self,
+            )
+            return
         today = date_cls.today()
         checked_train_dates: set[str] = set()
         for idx, leg_type in enumerate(leg_types):
