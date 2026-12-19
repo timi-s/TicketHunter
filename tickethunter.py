@@ -399,6 +399,19 @@ def train_presale_plan(
     return result
 
 
+def infer_station_sale_hhmm(trains: list[Train]) -> str:
+    """从 12306 车次行里的 sale_time 推测车站每日起售时间（HH:MM）。"""
+    counts: dict[str, int] = {}
+    for train in trains:
+        raw = str(getattr(train, "sale_time", "") or "")
+        if len(raw) == 12 and raw.isdigit():
+            hhmm = raw[8:12]
+            counts[hhmm] = counts.get(hhmm, 0) + 1
+    if not counts:
+        return ""
+    return max(counts, key=counts.get)
+
+
 def route_train_presale_blockers(
     leg_types: list[str], dates: list[str], now: datetime | None = None,
 ) -> list[dict]:
@@ -754,6 +767,7 @@ class Train:
     start_date: str = ""
     query_date: str = ""
     prices: dict[str, float] = field(default_factory=dict)
+    sale_time: str = ""
 
     def avail_ok(self, seat: str, allow_waitlist: bool = False, min_count: int = 1) -> bool:
         return availability_ok(self.seats.get(seat, ""), allow_waitlist, min_count)
@@ -1067,6 +1081,7 @@ class Train12306:
             to_telecode=at(7),
             start_date=at(13),
             prices=parse_train_prices(v),
+            sale_time=at(55),
         )
 
     def booking_url(self, train: Train, date: str, seat: str = "") -> str:

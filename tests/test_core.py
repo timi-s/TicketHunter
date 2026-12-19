@@ -271,6 +271,20 @@ class CoreTests(unittest.TestCase):
             ["G1"],
         )
 
+    def test_infer_station_sale_time(self):
+        class FakeTrain:
+            def __init__(self, sale_time):
+                self.sale_time = sale_time
+
+        trains = [
+            FakeTrain("202612111545"),
+            FakeTrain("202612111545"),
+            FakeTrain("202612111600"),
+            FakeTrain(""),
+        ]
+        self.assertEqual(th.infer_station_sale_hhmm(trains), "1545")
+        self.assertEqual(th.infer_station_sale_hhmm([FakeTrain("bad")]), "")
+
     def test_route_train_presale_blockers(self):
         blockers = th.route_train_presale_blockers(
             ["flight", "train"], ["2026-12-20", "2027-01-07"],

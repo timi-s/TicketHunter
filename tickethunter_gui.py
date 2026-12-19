@@ -139,6 +139,9 @@ class TicketHunterApp(tk.Tk):
         self.route_context: dict = {}
         self.route_best: dict | None = None
         self.route_query_thread: threading.Thread | None = None
+        self.route_wait_thread: threading.Thread | None = None
+        self.route_wait_stop = threading.Event()
+        self.route_wait_token = 0
         self.route_sort_col: str | None = "score"
         self.route_sort_rev = False
         self.task_status: dict[str, str] = {}
@@ -2445,7 +2448,152 @@ class TicketHunterApp(tk.Tk):
             f"{len(self.route_results)} 个方案"
         )
 
+    def _cancel_route_wait(self) -> None:
+        self.route_wait_token += 1
+        try:
+            self.route_wait_stop.set()
+        except Exception:
+            pass
+        self.route_wait_thread = None
+        self._stop_activity()
+        try:
+            self.route_query_btn.configure(state="normal", text="搜索多段路线")
+        except Exception:
+            pass
+        self.r_status.set("已取消等待火车段开售")
+        self.append_log("多段路线：已取消等待火车段开售")
+
+    def _route_wait_ready(self, token: int) -> None:
+        if token != self.route_wait_token:
+            return
+        self.route_wait_thread = None
+        self._stop_activity()
+        self.route_query_btn.configure(state="normal", text="搜索多段路线")
+        self.append_log("多段路线：火车段已开售，开始自动查询")
+        self.query_route()
+
+    def _route_wait_failed(self, token: int, message: str) -> None:
+        if token != self.route_wait_token:
+            return
+        self.route_wait_thread = None
+        self._stop_activity()
+        self.route_query_btn.configure(state="normal", text="搜索多段路线")
+        self.r_status.set("等待开售失败")
+        self.append_log(f"多段路线等待火车段开售失败: {message}")
+        messagebox.showerror("等待开售失败", message, parent=self)
+
+    def _start_route_presale_wait(
+        self, blockers: list[dict], check_legs: list[tuple[str, str, str]], purpose_codes: str,
+    ) -> None:
+        if self.route_wait_thread is not None and self.route_wait_thread.is_alive():
+            return
+        self.route_wait_token += 1
+        token = self.route_wait_token
+        stop = threading.Event()
+        self.route_wait_stop = stop
+        self.route_query_btn.configure(state="normal", text="取消等待开售")
+        self.r_status.set("等待火车段开售…")
+        self.append_log("多段路线：开始等待火车段开售，开售后自动查询（可取消）")
+        self._start_activity()
+        proxy_dates = [
+            (date_cls.today() + timedelta(days=1)).strftime("%Y-%m-%d"),
+            date_cls.today().strftime("%Y-%m-%d"),
+        ]
+
+        def worker() -> None:
+            try:
+                client = th.Train12306(stations_file=str(STATIONS_FILE))
+                # 用一个已开售的日期探测同一区间的起售时间；查不到则退回预计开售日。
+                hints: dict[tuple[str, str, str], str] = {}
+                for start_city, end_city, date_s in check_legs:
+                    if stop.is_set():
+                        return
+                    hhmm = ""
+                    for proxy_date in proxy_dates:
+                        try:
+                            fc = client.station_code(start_city)
+                            tc = client.station_code(end_city)
+                            proxy_trains = client.query(
+                                proxy_date, fc, tc, purpose_codes=purpose_codes
+                            )
+                            hhmm = th.infer_station_sale_hhmm(proxy_trains)
+                        except Exception:
+                            hhmm = ""
+                        if hhmm:
+                            break
+                    hints[(start_city, end_city, date_s)] = hhmm
+
+                wait_until = 0.0
+                for start_city, end_city, date_s in check_legs:
+                    hhmm = hints.get((start_city, end_city, date_s), "")
+                    try:
+                        info = th.train_presale_info(date_s, sale_time=hhmm or "")
+                        sale_dt = info.get("sale_datetime")
+                        if sale_dt is not None:
+                            wait_until = max(wait_until, sale_dt.timestamp())
+                    except Exception:
+                        pass
+                if wait_until <= 0:
+                    for blocker in blockers:
+                        sale_dt = blocker.get("sale_datetime")
+                        if sale_dt is not None:
+                            wait_until = max(wait_until, sale_dt.timestamp())
+                if wait_until <= 0:
+                    wait_until = time.time()
+                estimated = datetime.fromtimestamp(wait_until).strftime("%Y-%m-%d %H:%M")
+                if wait_until > time.time():
+                    self.post(
+                        self.append_log,
+                        f"多段路线：预计火车段约 {estimated} 开售，等待中；"
+                        "再次点击「取消等待开售」可中止",
+                    )
+                while not stop.is_set():
+                    remaining = wait_until - time.time()
+                    if remaining <= 0:
+                        break
+                    stop.wait(min(remaining, 60.0))
+                if stop.is_set():
+                    return
+
+                last_log = 0.0
+                while not stop.is_set():
+                    if time.time() > wait_until + 24 * 3600:
+                        self.post(
+                            self._route_wait_failed, token,
+                            "等待火车段开售超过 24 小时，已停止重试；请稍后手动搜索",
+                        )
+                        return
+                    try:
+                        for start_city, end_city, date_s in check_legs:
+                            fc = client.station_code(start_city)
+                            tc = client.station_code(end_city)
+                            client.query(date_s, fc, tc, purpose_codes=purpose_codes)
+                        if stop.is_set():
+                            return
+                        self.post(self._route_wait_ready, token)
+                        return
+                    except Exception as exc:
+                        now = time.time()
+                        if now - last_log >= 300:
+                            last_log = now
+                            self.post(
+                                self.append_log,
+                                f"多段路线：火车段尚未就绪，继续等待开售: {exc}",
+                            )
+                    elapsed = time.time() - wait_until
+                    delay = 30.0 if elapsed < 600 else (300.0 if elapsed < 3600 else 900.0)
+                    stop.wait(delay)
+            except Exception as exc:
+                if not stop.is_set():
+                    self.post(self._route_wait_failed, token, str(exc))
+
+        self.route_wait_thread = threading.Thread(target=worker, daemon=True)
+        self.route_wait_thread.start()
+
     def query_route(self) -> None:
+        if self.route_wait_thread is not None and self.route_wait_thread.is_alive():
+            self._cancel_route_wait()
+            return
         if self.route_query_thread and self.route_query_thread.is_alive():
             return
         pattern = self.r_mode.get().strip()
@@ -2500,15 +2648,31 @@ class TicketHunterApp(tk.Tk):
                 lines.append(
                     f"第 {blocker['leg']} 程火车（{blocker['date']}）预计 {sale_text} 开售"
                 )
-            self.r_status.set("火车段尚未开售")
-            messagebox.showinfo(
+            if not messagebox.askyesno(
                 "火车段尚未开售",
                 "多段路线的火车段必须已开售才能查询：\n\n"
                 + "\n".join(lines)
-                + "\n\n请调整火车段日期，或改用「火车/高铁」页的预售监控等待开售。\n"
+                + "\n\n是否让程序等待火车段开售，并在开售后自动重试查询？\n"
+                "等待期间请保持程序运行；再次点击「取消等待开售」可中止。\n"
                 "（具体车站起售时间以 12306 为准）",
                 parent=self,
-            )
+            ):
+                self.r_status.set("火车段尚未开售")
+                self.append_log("多段路线：火车段尚未开售，未启动等待")
+                return
+            blocked_indexes = {int(b["leg"]) - 1 for b in blockers}
+            check_legs: list[tuple[str, str, str]] = []
+            seen_check: set[tuple[str, str, str]] = set()
+            for variant in variants:
+                for idx in sorted(blocked_indexes):
+                    if leg_types[idx] != "train":
+                        continue
+                    key = (variant[idx], variant[idx + 1], dates[idx])
+                    if key not in seen_check:
+                        seen_check.add(key)
+                        check_legs.append(key)
+            purpose_codes = th.TICKET_PURPOSE_CODES.get(self.r_ticket_type.get(), "ADULT")
+            self._start_route_presale_wait(blockers, check_legs, purpose_codes)
             return
         today = date_cls.today()
         checked_train_dates: set[str] = set()
