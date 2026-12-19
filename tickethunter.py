@@ -1123,6 +1123,9 @@ class Train12306:
         """用 12306 App 扫码登录；二维码会保存为图片并等待扫码。"""
         login_page = BASE_12306 + "/otn/resources/login.html"
         qr_headers = {"Referer": login_page}
+        passport_headers = {
+            "Referer": BASE_12306 + "/otn/passport?redirect=/otn/login/userLogin",
+        }
         try:
             self.s.get(login_page, timeout=self.timeout)
         except requests.RequestException:
@@ -1204,9 +1207,9 @@ class Train12306:
         for attempt in range(3):
             try:
                 r = self.s.post(
-                    BASE_12306 + "/passport/web/uamtk",
+                    BASE_12306 + "/passport/web/auth/uamtk",
                     data={"appid": "otn"},
-                    headers=qr_headers,
+                    headers=passport_headers,
                     timeout=self.timeout,
                 )
                 j = self._response_json(r, "换取登录凭证")
@@ -1224,7 +1227,7 @@ class Train12306:
             r = self.s.post(
                 BASE_12306 + "/otn/uamauthclient",
                 data={"tk": newapptk},
-                headers=qr_headers,
+                headers=passport_headers,
                 timeout=self.timeout,
             )
             LOG.info("uamauthclient: %s", r.text[:200])

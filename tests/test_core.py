@@ -331,7 +331,7 @@ class CoreTests(unittest.TestCase):
                     return Resp({
                         "result_code": "0", "uuid": f"u{self.qr_created}", "image": image,
                     })
-                if url.endswith("/passport/web/uamtk"):
+                if url.endswith("/passport/web/auth/uamtk"):
                     return Resp({"newapptk": "tk"})
                 if url.endswith("/otn/uamauthclient"):
                     return Resp(text="ok")
