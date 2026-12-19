@@ -70,6 +70,18 @@ except ImportError:  # pragma: no cover
 
 LOG = logging.getLogger("tickethunter")
 
+
+def _safe_print(message: str) -> None:
+    """避免 Windows 非 UTF-8 控制台因中文输出抛 UnicodeEncodeError。"""
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        try:
+            print(message.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
+        except Exception:
+            pass
+
+
 BASE_12306 = "https://kyfw.12306.cn"
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1169,9 +1181,8 @@ class Train12306:
 
         def write_qr(uuid: str, image: bytes) -> None:
             Path(qr_path).write_bytes(image)
-            print(
-                f"[12306] 请用 12306 App 扫码登录；二维码已保存到: {Path(qr_path).resolve()}",
-                flush=True,
+            _safe_print(
+                f"[12306] 请用 12306 App 扫码登录；二维码已保存到: {Path(qr_path).resolve()}"
             )
 
         uuid, image = create_qr()
@@ -1199,12 +1210,12 @@ class Train12306:
                 except RuntimeError as exc:
                     raise RuntimeError(f"二维码已过期，自动刷新失败: {exc}") from exc
                 write_qr(uuid, image)
-                print("[12306] 二维码已自动刷新，请重新扫码", flush=True)
+                _safe_print("[12306] 二维码已自动刷新，请重新扫码")
                 scanned_notified = False
                 continue
             if code == "1" and not scanned_notified:
                 scanned_notified = True
-                print("[12306] 已扫码，请在 12306 App 中确认登录", flush=True)
+                _safe_print("[12306] 已扫码，请在 12306 App 中确认登录")
             time.sleep(2)
         else:
             raise TimeoutError("等待扫码登录超时")
