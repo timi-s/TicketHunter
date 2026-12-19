@@ -2497,6 +2497,53 @@ class TicketHunterApp(tk.Tk):
         self.wait_window(dialog)
         return choice.get()
 
+    def _ask_reference_open_action(self, has_flight: bool) -> str:
+        """参考方案打开购票页前说明火车段未开售，并给出等待/只开航班的选择。"""
+        dialog = tk.Toplevel(self)
+        dialog.title("参考方案无法打开火车购票页")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG)
+        main = ttk.Frame(dialog, padding=14)
+        main.pack(fill="both", expand=True)
+        text = (
+            "当前是参考方案，火车段尚未开售。\n\n"
+            "直接打开目标日期的 12306 火车购票页会看到「查询超时/无结果」，"
+            "因此本工具不会打开尚未开售的火车段页面。\n\n"
+            "你可以改为等待开售并自动查询，或只打开现在已经可以查询的航班段。"
+        )
+        ttk.Label(main, text=text, wraplength=500, justify="left").pack(anchor="w")
+        choice = tk.StringVar(value="cancel")
+
+        def pick(value: str) -> None:
+            choice.set(value)
+            try:
+                dialog.grab_release()
+            except Exception:
+                pass
+            dialog.destroy()
+
+        buttons = ttk.Frame(main)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(
+            buttons, text="等待开售并自动查询", style="Accent.TButton",
+            command=lambda: pick("wait"),
+        ).pack(side="left")
+        if has_flight:
+            ttk.Button(
+                buttons, text="只打开航班段", command=lambda: pick("flight"),
+            ).pack(side="left", padx=8)
+        ttk.Button(buttons, text="取消", command=lambda: pick("cancel")).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        dialog.update_idletasks()
+        dialog_w = max(540, dialog.winfo_reqwidth())
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog_w) // 2)
+        y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_reqheight()) // 2)
+        dialog.geometry(f"+{x}+{y}")
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return choice.get()
+
     def _cancel_route_wait(self) -> None:
         self.route_wait_token += 1
         try:
@@ -2639,7 +2686,7 @@ class TicketHunterApp(tk.Tk):
         self.route_wait_thread = threading.Thread(target=worker, daemon=True)
         self.route_wait_thread.start()
 
-    def query_route(self) -> None:
+    def query_route(self, wait_for_presale: bool = False) -> None:
         if self.route_wait_thread is not None and self.route_wait_thread.is_alive():
             self._cancel_route_wait()
             return
@@ -2699,7 +2746,7 @@ class TicketHunterApp(tk.Tk):
                 lines.append(
                     f"第 {blocker['leg']} 程火车（{blocker['date']}）预计 {sale_text} 开售"
                 )
-            action = self._ask_route_presale_action(lines)
+            action = "wait" if wait_for_presale else self._ask_route_presale_action(lines)
             if action == "cancel":
                 self.r_status.set("火车段尚未开售")
                 self.append_log("多段路线：火车段尚未开售，未继续查询")
@@ -3042,15 +3089,25 @@ class TicketHunterApp(tk.Tk):
                 return
         self._open_route_pages(combo)
 
-    def _open_route_pages(self, combo: dict) -> None:
+    def _open_route_pages(self, combo: dict, only_flights: bool = False) -> None:
         try:
-            if self.route_context.get("reference"):
-                self.append_log(
-                    "提示：当前为参考方案，火车段尚未开售；打开的是参考车次的购票页，"
-                    "开售后需重新查询确认。"
-                )
+            legs = combo.get("legs") or []
+            reference = bool(self.route_context.get("reference"))
+            if reference and not only_flights:
+                has_flight = any(leg.get("leg_type") == "flight" for leg in legs)
+                action = self._ask_reference_open_action(has_flight)
+                if action == "wait":
+                    self.query_route(wait_for_presale=True)
+                elif action == "flight":
+                    self._open_route_pages(combo, only_flights=True)
+                return
+            if reference:
+                self.append_log("参考方案：只打开航班段；火车段尚未开售，已跳过。")
             opened = 0
-            for leg in combo.get("legs") or []:
+            opened_train = False
+            for leg in legs:
+                if only_flights and leg.get("leg_type") != "flight":
+                    continue
                 date_s = leg.get("date") or leg["dep"].strftime("%Y-%m-%d")
                 if leg.get("leg_type") == "flight":
                     url = (
@@ -3058,6 +3115,7 @@ class TicketHunterApp(tk.Tk):
                         f"{leg.get('from_code', '')}-{leg.get('to_code', '')}?depdate={date_s}"
                     )
                 else:
+                    opened_train = True
                     url = (
                         "https://kyfw.12306.cn/otn/leftTicket/init?linktypeid=dc"
                         f"&fs={quote(leg.get('from', ''))},{leg.get('from_telecode', '')}"
@@ -3067,9 +3125,7 @@ class TicketHunterApp(tk.Tk):
                 webbrowser.open(url)
                 opened += 1
             self.append_log(f"已打开 {opened} 段购票页：多段方案 {combo.get('mode', '')}")
-            if self.r_ticket_type.get() != "成人票" and any(
-                leg.get("leg_type") == "train" for leg in combo.get("legs") or []
-            ):
+            if opened_train and self.r_ticket_type.get() != "成人票":
                 self.append_log("提示：12306 购票页需手动切换到对应票种（如学生票），并确认乘车人符合该票种条件。")
         except Exception as exc:
             self.append_log(f"打开购票页失败: {exc}")
